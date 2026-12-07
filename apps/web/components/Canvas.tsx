@@ -12,6 +12,8 @@ import {
   MousePointer2,
   Pencil,
   Redo2,
+  BringToFront,
+  SendToBack,
   Square,
   SquareRoundCorner,
   Triangle,
@@ -358,6 +360,7 @@ export default function Canvas({
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[0]!.value);
   const [fill, setFill] = useState<FillStyle>("none");
   const [fillColor, setFillColor] = useState(PALETTE[0]!.value);
+  const [selectionCount, setSelectionCount] = useState(0);
 
   // Single-key tool shortcuts. Game handles undo/redo/delete/duplicate itself.
   useEffect(() => {
@@ -421,6 +424,8 @@ export default function Canvas({
         (event) => {
           if (event.type === "join-requests") {
             setJoinRequests(event.requests as JoinRequest[]);
+          } else if (event.type === "selection") {
+            setSelectionCount(event.count as number);
           }
         }
       );
@@ -513,6 +518,13 @@ export default function Canvas({
         className={`fixed bottom-4 left-1/2 z-20 -translate-x-1/2 transition-opacity duration-200 select-none md:bottom-6 md:left-auto md:right-6 md:translate-x-0 ${fade}`}
       >
         <div className={PANEL}>
+          {selectionCount > 0 && selectedTool === Tools.Interact && (
+            <>
+              <ActionButton onClick={() => game?.bringToFront()} label="To front" icon={BringToFront} />
+              <ActionButton onClick={() => game?.sendToBack()} label="To back" icon={SendToBack} />
+              <Divider />
+            </>
+          )}
           <ActionButton onClick={() => game?.undo()} label="Undo" icon={Undo2} />
           <ActionButton onClick={() => game?.redo()} label="Redo" icon={Redo2} />
           <Divider />

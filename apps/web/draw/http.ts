@@ -60,6 +60,11 @@ export interface Payload {
   fill?: FillStyle;
   /** Fill colour. Missing means the fill follows the stroke colour. */
   fillColor?: string;
+  /**
+   * Stacking order: higher draws on top. Missing means 0; ties keep load
+   * order. New shapes get one above the current top.
+   */
+  z?: number;
   timestamp: number;
 }
 
@@ -120,12 +125,20 @@ export interface UpdateAction {
   before: Shapes;
   after: Shapes;
 }
+/** Bring to front / send to back. */
+export interface OrderAction {
+  type: "order";
+  payload: Payload;
+  before: number;
+  after: number;
+}
 export type Action =
   | DrawAction
   | EraseAction
   | MoveAction
   | StyleAction
-  | UpdateAction;
+  | UpdateAction
+  | OrderAction;
 
 
 export default async function getExistingShapes(

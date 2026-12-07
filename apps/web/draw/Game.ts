@@ -238,7 +238,7 @@ export class Game {
     selectedTool: Tools,
     private startInteracting: () => void,
     private onStopInteracting: () => void,
-    /** Room-level server events the UI cares about (e.g. join requests). */
+    /** Events the UI cares about: join requests, and selection size changes. */
     private onRoomEvent?: (event: { type: string; [key: string]: unknown }) => void
   ) {
     this.canvas = canvas;
@@ -322,6 +322,9 @@ export class Game {
         break;
       case "move":
         const existing = this.tempShapes.find((s) => s.id === message.id);
+        // A move can overtake a shape that's being restored (un-erase fetches
+        // it); keep the latest so the restored copy isn't stale.
+        if (!existing && message.shape) this.pendingMoves.set(message.id, message);
         if (existing && message.shape) {
           // Mutate in place: the selection holds references to these objects.
           // Moves also carry style changes (color / strokeWidth).
@@ -332,14 +335,17 @@ export class Game {
           if (message.fill !== undefined) existing.fill = message.fill;
           if (message.fillColor !== undefined)
             existing.fillColor = message.fillColor;
+          if (message.z !== undefined) existing.z = message.z;
         }
         break;
       case "un-erase":
         // Fetch the shape from the backend and add it to tempShapes if not present
         // (since the shape data is not in the un-erase message)
         getExistingShapes(this.roomId).then((shapes) => {
-          const found = shapes.find((s) => s.id === message.id);
-          if (found && !this.tempShapes.some((s) => s.id === found.id)) {
+          const fetched = shapes.find((s) => s.id === message.id);
+          const found = this.pendingMoves.get(message.id) ?? fetched;
+          this.pendingMoves.delete(message.id);
+          if (fetched && found && !this.tempShapes.some((s) => s.id === found.id)) {
             this.tempShapes.push(found);
             this.render();
           }
@@ -528,7 +534,60 @@ export class Game {
         }
         break;
       }
+      case "order": {
+        const target = this.tempShapes.find((s) => s.id === action.payload.id);
+        if (target) this.setZ(target, isUndo ? action.before : action.after);
+        break;
+      }
     }
+  }
+
+  // --- Layer order ---
+  // tempShapes is kept sorted by z (render sorts it), so array order is paint
+  // order and hit-testing, which walks it backwards, finds the top shape.
+  private zOf = (p: Payload) => p.z ?? 0;
+
+  /** One above the current top shape: where new shapes go. */
+  private nextZ(): number {
+    return this.tempShapes.reduce((m, s) => Math.max(m, this.zOf(s)), 0) + 1;
+  }
+
+  private setZ(payload: Payload, z: number) {
+    payload.z = z;
+    payload.function = "move";
+    payload.timestamp = Date.now();
+    this.sendShapeMessage(payload);
+  }
+
+  /** Moves the selection above (or below) every other shape, keeping its own order. */
+  private reorderSelected(toFront: boolean): void {
+    const selected = new Set(this.selection.selectedShapes);
+    if (!selected.size) return;
+    const zs = this.tempShapes.map(this.zOf);
+    const inOrder = this.tempShapes.filter((s) => selected.has(s));
+    const others = this.tempShapes.filter((s) => !selected.has(s)).map(this.zOf);
+    // Already there: don't fill the undo stack with no-ops.
+    const mine = inOrder.map(this.zOf);
+    if (toFront ? Math.min(...mine) > Math.max(...others) : Math.max(...mine) < Math.min(...others))
+      return;
+    const start = toFront
+      ? Math.max(0, ...zs) + 1
+      : Math.min(0, ...zs) - inOrder.length;
+    inOrder.forEach((shape, i) => {
+      const before = this.zOf(shape);
+      const after = start + i;
+      this.setZ(shape, after);
+      this.addToHistory({ type: "order", payload: shape, before, after });
+    });
+    this.render();
+  }
+
+  public bringToFront(): void {
+    this.reorderSelected(true);
+  }
+
+  public sendToBack(): void {
+    this.reorderSelected(false);
   }
 
   // --- Styling ---
@@ -622,6 +681,7 @@ export class Game {
       this.updateShapePosition(copy, { x: pos.x + offset, y: pos.y + offset });
       copy.function = "draw";
       copy.timestamp = Date.now();
+      copy.z = this.nextZ();
       this.tempShapes.push(copy);
       this.sendShapeMessage(copy);
       this.addToHistory({ type: "draw", payload: copy });
@@ -1461,6 +1521,7 @@ export class Game {
               shape: shape,
               id,
               ...this.styleFor(shape),
+              z: this.nextZ(),
               timestamp: Date.now(),
             };
 
@@ -1985,7 +2046,18 @@ export class Game {
     this.ctx.restore();
   }
 
+  private lastSelectionCount = 0;
+  /** Moves received for shapes not on the canvas yet (see un-erase). */
+  private pendingMoves = new Map<string, Payload>();
+
   private render() {
+    // Stable: equal z (old shapes have none) keeps load and arrival order.
+    this.tempShapes.sort((a, b) => this.zOf(a) - this.zOf(b));
+    const count = this.selection.selectedShapes.length;
+    if (count !== this.lastSelectionCount) {
+      this.lastSelectionCount = count;
+      this.onRoomEvent?.({ type: "selection", count });
+    }
     const { width, height } = this.canvas;
 
     this.ctx.setTransform(1, 0, 0, 1, 0, 0);
@@ -2097,6 +2169,11 @@ export class Game {
       if (!this.selection.selectedShapes.length) return; // keep browser's Ctrl+D
       e.preventDefault();
       this.duplicateSelected();
+    } else if (mod && (e.code === "BracketRight" || e.code === "BracketLeft")) {
+      // Ctrl/⌘+] to front, Ctrl/⌘+[ to back (Shift is accepted too).
+      if (!this.selection.selectedShapes.length) return;
+      e.preventDefault();
+      this.reorderSelected(e.code === "BracketRight");
     } else if (!mod && (e.key === "Delete" || e.key === "Backspace")) {
       if (!this.selection.selectedShapes.length) return;
       e.preventDefault();
@@ -2299,6 +2376,7 @@ export class Game {
         shape: { type: "text", x: ed.x, y: ed.y, text, fontSize: ed.fontSize },
         strokeWidth: this.style.strokeWidth,
         color: ed.color,
+        z: this.nextZ(),
         timestamp: Date.now(),
       };
       this.tempShapes.push(payload);
@@ -2349,6 +2427,8 @@ export class Game {
     }
   }
 
+  private lastHitPos?: { x: number; y: number };
+
   private findShapeAtPosition(pos: {
     x: number;
     y: number;
@@ -2359,6 +2439,13 @@ export class Game {
         return selectedShape;
       }
     }
+    // Repeated clicks on one spot cycle through the shapes stacked there; a
+    // click anywhere else starts again from the top one.
+    const last = this.lastHitPos;
+    this.lastHitPos = { x: pos.x, y: pos.y };
+    const tol = 4 / this.current.scale;
+    if (!last || Math.abs(last.x - pos.x) > tol || Math.abs(last.y - pos.y) > tol)
+      this.lastSelectedShapeIndex = -1;
     // If no selected shape is at this position, find all other shapes
     const shapesAtPosition: Payload[] = [];
     for (let i = this.tempShapes.length - 1; i >= 0; i--) {

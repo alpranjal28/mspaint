@@ -97,7 +97,7 @@ read `localStorage` or call the API with raw axios outside of it.
 - Every user-visible change goes through `render()`. If a handler changes
   state, it must end in a render, otherwise the UI looks stuck (the marquee bug).
 - Undo history records the **inverse** of each action (draw, erase, move,
-  style, update). A new action type needs both undo and redo.
+  style, update, order). A new action type needs both undo and redo.
 - `update` stores before and after snapshots of the whole shape. Use it for
   anything that changes more than position, such as a resize or a text edit.
   Don't record a history entry for a change that did nothing.
@@ -115,6 +115,7 @@ interface Payload {
   strokeWidth?: number;          // optional: old rows lack it
   fill?: "none" | "solid" | "hatch" | "scribble"; // rect and ellipse only; missing = none
   fillColor?: string;            // rect and ellipse only; missing = color
+  z?: number;                    // stacking order, higher on top; missing = 0
   timestamp: number;
 }
 ```
@@ -137,6 +138,11 @@ version.
 - A move or restyle rewrites the stored row in place (debounced `updateMany`
   by shape id). It must copy **all** style fields, otherwise other viewers lose
   the style.
+- Layer order is `z`. `Game` keeps `tempShapes` sorted by `z` (a stable sort
+  in `render()`), so array order is paint order and hit-testing walks it from
+  the end to find the top shape. Shapes without `z` count as 0 and keep their
+  load order. New, duplicated and text shapes get `nextZ()`, one above the top.
+  A remote `move` must copy `z` along with the style fields.
 
 ### Adding a tool: checklist
 

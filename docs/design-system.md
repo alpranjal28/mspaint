@@ -276,6 +276,7 @@ use a quarter of the short side, at most 32.
 | `Ctrl/⌘+Shift+Z`, `Ctrl/⌘+Y` | Redo |
 | `Ctrl/⌘+A` | Select all |
 | `Ctrl/⌘+D` | Duplicate |
+| `Ctrl/⌘+]` / `Ctrl/⌘+[` | Bring selection to front / send to back |
 | `Delete` / `Backspace` | Delete selection |
 | `Esc` | Clear selection / cancel; finishes text while typing |
 | `Enter` (one text selected) / double-click text | Edit the text |
