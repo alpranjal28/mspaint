@@ -178,6 +178,11 @@ interface LaserPoint {
   start?: boolean; // first point of a new stroke: not joined to the previous
 }
 
+// --- Connectors ---
+type LineShape = Extract<Shapes, { type: "line" }>;
+const CONNECTOR_GAP = 6; // space between an attached end and the outline
+const BIND_REACH = 8; // screen px outside a shape that still attaches
+
 // Live cursors of other people in the room.
 interface RemoteCursor {
   x: number; // world coordinates
@@ -245,6 +250,11 @@ export class Game {
   private laserTimer?: number;
   private lastLaserSent = 0;
   private laserFrame?: number;
+  /** Shapes a connector end would attach to right now (highlighted). */
+  private bindHints: string[] = [];
+  /** Lines as they were before a drag detached them (for undo). */
+  private bindSnapshots = new Map<string, Shapes>();
+  private detachPending = false;
   private pendingCursor?: { x: number; y: number };
   private cursorTimer?: number;
   private lastCursorSent = 0;
@@ -713,9 +723,18 @@ export class Game {
     const selected = this.selection.selectedShapes;
     if (!selected.length) return;
     const offset = 20 / this.current.scale;
+    const newIds = new Map(selected.map((s) => [s.id, `${Math.random() * 11}`]));
     const copies = selected.map((original) => {
       const copy: Payload = JSON.parse(JSON.stringify(original));
-      copy.id = `${Math.random() * 11}`;
+      copy.id = newIds.get(original.id)!;
+      // Copied connectors attach to the copies of their shapes, or to nothing.
+      if (copy.shape.type === "line") {
+        const line = copy.shape;
+        if (line.startBind) line.startBind = newIds.get(line.startBind);
+        if (line.endBind) line.endBind = newIds.get(line.endBind);
+        if (!line.startBind) delete line.startBind;
+        if (!line.endBind) delete line.endBind;
+      }
       const pos = this.getShapePosition(copy);
       this.updateShapePosition(copy, { x: pos.x + offset, y: pos.y + offset });
       copy.function = "draw";
@@ -746,6 +765,150 @@ export class Game {
         message: JSON.stringify(message),
       })
     );
+    // Whoever moves a shape also saves where its connectors now end.
+    if (message?.shape && message.shape.type !== "line" && message.function === "move")
+      this.sendConnectorsOf(message.id);
+  }
+
+  // --- Connectors ---
+  private connectorsOf(id: string): Payload[] {
+    return this.tempShapes.filter(
+      (p) =>
+        p.shape.type === "line" &&
+        (p.shape.startBind === id || p.shape.endBind === id)
+    );
+  }
+
+  private sendConnectorsOf(id: string) {
+    const byId = new Map(this.tempShapes.map((p) => [p.id, p]));
+    for (const conn of this.connectorsOf(id)) {
+      this.resolveConnector(conn.shape as LineShape, byId);
+      conn.function = "move";
+      conn.timestamp = Date.now();
+      this.sendShapeMessage(conn);
+    }
+  }
+
+  /** Inside a shape that connectors can attach to (rects, ellipses, text). */
+  private containsPoint(payload: Payload, p: Point, pad = 0): boolean {
+    const s = payload.shape;
+    if (s.type === "rect") {
+      const pts = polygonOf(s);
+      if (pts) {
+        if (pointInPolygon(p, pts)) return true;
+        return pad > 0 && pts.some((a, i) => distToSegment(p, a, pts[(i + 1) % pts.length]!) <= pad);
+      }
+      const { x, y, w, h } = normRect(s);
+      return p.x >= x - pad && p.x <= x + w + pad && p.y >= y - pad && p.y <= y + h + pad;
+    }
+    if (s.type === "ellipse") {
+      const rx = Math.abs(s.rx) + pad;
+      const ry = Math.abs(s.ry) + pad;
+      if (rx <= 0 || ry <= 0) return false;
+      return ((p.x - s.x) / rx) ** 2 + ((p.y - s.y) / ry) ** 2 <= 1;
+    }
+    if (s.type === "text") {
+      const b = this.getShapeBoundingBox(payload);
+      return !!b && p.x >= b.minX - pad && p.x <= b.maxX + pad && p.y >= b.minY - pad && p.y <= b.maxY + pad;
+    }
+    return false;
+  }
+
+  /** The top shape under `p` that a connector end can attach to. */
+  private findBindTarget(p: Point, except?: string): Payload | undefined {
+    const pad = BIND_REACH / this.current.scale;
+    for (let i = this.tempShapes.length - 1; i >= 0; i--) {
+      const s = this.tempShapes[i]!;
+      if (s.id !== except && this.containsPoint(s, p, pad)) return s;
+    }
+    return undefined;
+  }
+
+  private centerOf(payload: Payload): Point | null {
+    const b = this.getShapeBoundingBox(payload);
+    return b ? { x: (b.minX + b.maxX) / 2, y: (b.minY + b.maxY) / 2 } : null;
+  }
+
+  /**
+   * Where a connector meets `target` when aimed at `toward`: walk out from
+   * the centre to the outline (binary search, so every shape kind works,
+   * rounded corners included), then leave a small gap.
+   */
+  private attachPoint(target: Payload, toward: Point): Point | null {
+    const c = this.centerOf(target);
+    const b = this.getShapeBoundingBox(target);
+    if (!c || !b) return null;
+    const dx = toward.x - c.x;
+    const dy = toward.y - c.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1e-6) return c;
+    const ux = dx / len;
+    const uy = dy / len;
+    let lo = 0;
+    let hi = Math.hypot(b.maxX - b.minX, b.maxY - b.minY) + 1;
+    for (let i = 0; i < 24; i++) {
+      const mid = (lo + hi) / 2;
+      if (this.containsPoint(target, { x: c.x + ux * mid, y: c.y + uy * mid })) lo = mid;
+      else hi = mid;
+    }
+    const t = hi + CONNECTOR_GAP + this.styleOf(target).strokeWidth / 2;
+    return { x: c.x + ux * t, y: c.y + uy * t };
+  }
+
+  /** Moves a connector's attached ends onto its shapes. Missing shapes leave the end where it was. */
+  private resolveConnector(line: LineShape, byId: Map<string, Payload>) {
+    const a = line.startBind ? byId.get(line.startBind) : undefined;
+    const b = line.endBind ? byId.get(line.endBind) : undefined;
+    if (!a && !b) return;
+    // Two attached ends aim at each other's centre; one aims at the free end.
+    const aimStart = (b && this.centerOf(b)) || { x: line.x2, y: line.y2 };
+    const aimEnd = (a && this.centerOf(a)) || { x: line.x, y: line.y };
+    const p = a && this.attachPoint(a, aimStart);
+    const q = b && this.attachPoint(b, aimEnd);
+    if (p) {
+      line.x = p.x;
+      line.y = p.y;
+    }
+    if (q) {
+      line.x2 = q.x;
+      line.y2 = q.y;
+    }
+  }
+
+  private resolveAllConnectors() {
+    let byId: Map<string, Payload> | undefined;
+    for (const p of this.tempShapes) {
+      if (p.shape.type !== "line" || !(p.shape.startBind || p.shape.endBind)) continue;
+      byId ??= new Map(this.tempShapes.map((s) => [s.id, s]));
+      this.resolveConnector(p.shape, byId);
+    }
+  }
+
+  /**
+   * On mousedown before a drag or resize: remember the selected connectors.
+   * Nothing detaches until the pointer actually moves, so a click is just a
+   * click.
+   */
+  private prepareDetach() {
+    this.bindSnapshots.clear();
+    for (const p of this.selection.selectedShapes) {
+      if (p.shape.type === "line" && (p.shape.startBind || p.shape.endBind))
+        this.bindSnapshots.set(p.id, JSON.parse(JSON.stringify(p.shape)));
+    }
+    this.detachPending = this.bindSnapshots.size > 0;
+  }
+
+  /** First movement: detach ends whose shape isn't part of the selection. */
+  private detachSelectedLines() {
+    if (!this.detachPending) return;
+    this.detachPending = false;
+    const ids = new Set(this.selection.selectedShapes.map((s) => s.id));
+    for (const p of this.selection.selectedShapes) {
+      const line = p.shape;
+      if (line.type !== "line") continue;
+      if (line.startBind && !ids.has(line.startBind)) delete line.startBind;
+      if (line.endBind && !ids.has(line.endBind)) delete line.endBind;
+    }
   }
 
   // --- Resize Handling ---
@@ -929,13 +1092,21 @@ export class Game {
     const shape = selectedShape;
     const line = shape.shape as any;
 
+    // Dropping an end on a shape attaches it there.
+    const target = this.findBindTarget({ x, y });
     if (this.selection.resizeHandle === "start") {
       line.x = x;
       line.y = y;
+      if (target && target.id !== line.endBind) line.startBind = target.id;
+      else delete line.startBind;
     } else if (this.selection.resizeHandle === "end") {
       line.x2 = x;
       line.y2 = y;
+      if (target && target.id !== line.startBind) line.endBind = target.id;
+      else delete line.endBind;
     }
+    this.bindHints = [line.startBind, line.endBind].filter((b): b is string => !!b);
+    this.resolveConnector(line, new Map(this.tempShapes.map((s) => [s.id, s])));
 
     shape.timestamp = Date.now();
     shape.function = "move";
@@ -1184,6 +1355,7 @@ export class Game {
               JSON.parse(JSON.stringify(shape))
             );
           });
+          this.prepareDetach();
           this.canvas.style.cursor = this.getCursorForHandle(handle);
           return;
         }
@@ -1252,6 +1424,7 @@ export class Game {
           });
 
           // Keep existing selection and just update drag state
+          this.prepareDetach();
           this.selection.isDragging = true;
           this.selection.dragOffsetX = dragOffsetX;
           this.selection.dragOffsetY = dragOffsetY;
@@ -1319,6 +1492,7 @@ export class Game {
             });
 
             this.selection.selectedShape = selectedShape;
+            this.prepareDetach();
             this.selection.isDragging = true;
 
             // Store individual offsets for each selected shape
@@ -1403,9 +1577,11 @@ export class Game {
         ) {
           this.resizeLine(pos.x, pos.y);
         } else {
+          this.detachSelectedLines();
           this.resizeGroup(pos.x, pos.y, e);
         }
       } else if (this.selection.isDragging) {
+        this.detachSelectedLines();
         // Move primary selected shape
         if (this.selection.selectedShape) {
           const offset = this.selection.shapeOffsets.get(
@@ -1539,6 +1715,17 @@ export class Game {
               y: 0,
             };
             const newPos = this.getShapePosition(shape);
+            // A connector that came loose: snapshot it so undo re-attaches.
+            const before = this.bindSnapshots.get(shape.id);
+            if (before && JSON.stringify(before) !== JSON.stringify(shape.shape)) {
+              this.addToHistory({
+                type: "update",
+                payload: shape,
+                before,
+                after: JSON.parse(JSON.stringify(shape.shape)),
+              });
+              return;
+            }
             // A click without movement (e.g. the first half of a double-click)
             // is not a move.
             if (oldPos.x === newPos.x && oldPos.y === newPos.y) return;
@@ -1554,6 +1741,9 @@ export class Game {
 
         this.selection.isDragging = false;
         this.selection.isResizing = false;
+        this.bindSnapshots.clear();
+        this.detachPending = false;
+        this.bindHints = [];
         this.originalPositions.clear();
         this.selection.originalBoundingBox = undefined;
         // Repaint so the drag box disappears and the selection handles show.
@@ -1637,6 +1827,33 @@ export class Game {
     this.pendingCursor = undefined;
     this.sendRaw({ type: "cursor-leave", roomId: this.roomId });
   };
+
+  /** Outlines the shapes a connector end is about to attach to. */
+  private drawBindHints() {
+    const active =
+      this.drawing.active ||
+      (this.selection.isResizing &&
+        (this.selection.resizeHandle === "start" || this.selection.resizeHandle === "end"));
+    if (!active || !this.bindHints.length) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.strokeStyle = selectionColor(0.9);
+    ctx.lineWidth = 2 / this.current.scale;
+    ctx.setLineDash([]);
+    for (const id of this.bindHints) {
+      const p = this.tempShapes.find((s) => s.id === id);
+      if (!p) continue;
+      if (p.shape.type === "text") {
+        const b = this.getShapeBoundingBox(p)!;
+        const m = 4 / this.current.scale;
+        ctx.strokeRect(b.minX - m, b.minY - m, b.maxX - b.minX + 2 * m, b.maxY - b.minY + 2 * m);
+      } else {
+        this.traceShape(p.shape);
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+  }
 
   // --- Laser pointer ---
   private laserPoint(pos: { x: number; y: number }, start = false) {
@@ -1928,8 +2145,8 @@ export class Game {
           ry: Math.abs(lastY - startY) / 2,
         };
       case Tools.Line:
-      case Tools.Arrow:
-        return {
+      case Tools.Arrow: {
+        const line: LineShape = {
           type: "line",
           x: startX,
           y: startY,
@@ -1937,6 +2154,15 @@ export class Game {
           y2: lastY,
           ...(this.selectedTool === Tools.Arrow && { arrowEnd: true }),
         };
+        // Starting or ending on a shape attaches that end: a connector.
+        const from = this.findBindTarget({ x: startX, y: startY });
+        const to = this.findBindTarget({ x: lastX, y: lastY });
+        if (from) line.startBind = from.id;
+        if (to && to.id !== from?.id) line.endBind = to.id;
+        this.bindHints = [line.startBind, line.endBind].filter((b): b is string => !!b);
+        this.resolveConnector(line, new Map(this.tempShapes.map((s) => [s.id, s])));
+        return line;
+      }
       case Tools.Pencil:
         return {
           type: "pencil",
@@ -2215,6 +2441,8 @@ export class Game {
   private render() {
     // Stable: equal z (old shapes have none) keeps load and arrival order.
     this.tempShapes.sort((a, b) => this.zOf(a) - this.zOf(b));
+    // Connectors follow their shapes, however those shapes changed.
+    this.resolveAllConnectors();
     const count = this.selection.selectedShapes.length;
     if (count !== this.lastSelectionCount) {
       this.lastSelectionCount = count;
@@ -2298,6 +2526,7 @@ export class Game {
       this.ctx.lineWidth = 1 / this.current.scale;
       this.ctx.strokeRect(marquee.x, marquee.y, marquee.width, marquee.height);
     }
+    this.drawBindHints();
     this.shapeBoundingBox();
     this.drawLasers();
     this.drawRemoteCursors();

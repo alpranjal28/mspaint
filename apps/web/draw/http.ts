@@ -30,6 +30,12 @@ interface LineProps {
   y2: number;
   /** Draw an arrowhead at (x2, y2). Old clients ignore it and draw a plain line. */
   arrowEnd?: boolean;
+  /**
+   * Connector ends: the id of the shape each end is attached to. The stored
+   * coordinates are the last computed ones, so old clients draw a plain line.
+   */
+  startBind?: string;
+  endBind?: string;
 }
 interface PencilProps {
   type: "pencil";

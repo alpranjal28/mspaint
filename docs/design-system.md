@@ -210,6 +210,25 @@ hard-coded colors allowed outside the tokens.
 Stroke widths: Thin `2`, Medium `4`, Bold `8`. Shapes saved without style
 render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`, no fill).
 
+### Connectors
+
+Any line or arrow whose start or end is on a rectangle-family shape, an
+ellipse or text attaches to that shape. While drawing, or while dragging an
+endpoint handle, the shape it would attach to gets a solid outline in the
+selection colour. An attached end:
+
+- sits on the shape's outline, `6` units plus half the shape's stroke width
+  outside it;
+- aims at the other shape's centre when both ends are attached, otherwise at
+  the free end;
+- follows the shape when it moves or resizes, on every screen.
+
+Dragging a connector on its own detaches any end whose shape isn't also
+selected; undo re-attaches it. Dragging an endpoint handle onto a shape
+attaches it, and onto empty canvas detaches it. Deleting a shape leaves its
+connectors where they are, and undoing the delete re-attaches them.
+Duplicating shapes together with a connector attaches the copy to the copies.
+
 ### Highlighter
 
 A pencil mark drawn wide and see-through: `strokeWidth × 3 + 10` wide (16, 22

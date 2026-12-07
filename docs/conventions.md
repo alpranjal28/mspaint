@@ -127,6 +127,12 @@ version.
   default when missing. For example, `LEGACY_STYLE` is `#FFFFFF` at `1.5` for
   unstyled shapes.
 - Prefer extending an existing shape over adding a new `type`:
+  - Connectors are `line` with `startBind` / `endBind` (shape ids). The stored
+    coordinates are the last computed ones, so old clients draw a plain line.
+    `render()` re-resolves every connector from its shapes, so remote and
+    undo changes need no extra code; the client that sends a shape `move`
+    also sends its connectors (`sendShapeMessage` does this). A missing
+    shape leaves that end where it was.
   - Highlighter is `pencil` with `highlight: true`, so old clients draw a
     plain pencil line. Use `drawnWidth()` rather than `strokeWidth` wherever
     the drawn width matters (render, halo, hit-testing).
