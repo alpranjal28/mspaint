@@ -110,7 +110,7 @@ export default function LandingPage() {
             .
           </h1>
           <p className="mt-8 max-w-lg text-lg leading-relaxed text-ink-soft">
-            MSPaint+ is a shared sketchbook for your team. Open a room, send the
+            draw.app is a shared sketchbook for your team. Open a room, send the
             code, and sketch flows, diagrams and doodles together, live.
           </p>
           <div className="mt-10">
@@ -184,7 +184,7 @@ export default function LandingPage() {
       <footer className="border-t-2 border-ink/10 px-6 py-8">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 text-sm text-ink-faint sm:flex-row">
           <Logo />
-          <p>&copy; {new Date().getFullYear()} MSPaint+</p>
+          <p>&copy; {new Date().getFullYear()} draw.app</p>
         </div>
       </footer>
     </div>

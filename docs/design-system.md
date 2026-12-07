@@ -1,6 +1,6 @@
 # Design system: "Sketchbook"
 
-MSPaint+ looks like a sketchbook on a desk: warm paper, soft-black ink, hard
+draw.app looks like a sketchbook on a desk: warm paper, soft-black ink, hard
 offset shadows, and a few bright paint pots. The drawing canvas is the
 exception: it is a dark surface so colored strokes stand out.
 
@@ -387,7 +387,8 @@ not shadow browser essentials (`Ctrl+R`, `Ctrl+L`, `Ctrl+T`, and so on).
     both; show them as they are.
 - Hints say the consequence: "The current code stops working. Existing members
   keep access."
-- The product name is **MSPaint+**.
+- The product name is **draw.app**, always lowercase, even at the start
+  of a sentence. In the logo, `.app` is vermilion.
 
 ## Accessibility
 

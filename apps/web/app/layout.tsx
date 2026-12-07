@@ -16,7 +16,7 @@ const mono = JetBrains_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "MSPaint+ · Draw together, in real time",
+  title: "draw.app · Draw together, in real time",
   description:
     "A shared, infinite sketchbook. Open a room, send the code, and draw with your team in real time.",
 };

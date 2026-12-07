@@ -1,6 +1,6 @@
 # Deployment
 
-MSPaint+ runs on one Linux server with Docker: Postgres, the three apps and
+draw.app runs on one Linux server with Docker: Postgres, the three apps and
 Caddy, all from [`deploy/`](../deploy). Caddy serves everything on one
 domain over HTTPS:
 

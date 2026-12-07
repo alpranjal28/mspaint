@@ -1,4 +1,4 @@
-# MSPaint+
+# draw.app
 
 A collaborative whiteboard. The web app is Next.js, with an Express HTTP API,
 a `ws` live server, and Prisma on Postgres, in a pnpm and Turborepo monorepo.

@@ -219,7 +219,7 @@ export function AuthPage({ isSignIn }: { isSignIn: boolean }) {
             </form>
 
             <p className="mt-6 text-center text-sm text-ink-soft">
-              {isSignIn ? "New to MSPaint+? " : "Already drawing with us? "}
+              {isSignIn ? "New to draw.app? " : "Already drawing with us? "}
               <a
                 href={switchHref}
                 className="font-semibold text-ink underline decoration-vermilion decoration-2 underline-offset-4 hover:text-vermilion"

@@ -6,7 +6,7 @@ export function Logo({ href = "/" }: { href?: string }) {
     <Link
       href={href}
       className="group inline-flex items-center gap-2.5 text-ink"
-      aria-label="MSPaint+ home"
+      aria-label="draw.app home"
     >
       <span className="relative grid h-9 w-9 place-items-center rounded-xl border-2 border-ink bg-sun shadow-hard-sm transition-transform group-hover:-rotate-6">
         <svg viewBox="0 0 24 24" className="h-5 w-5" aria-hidden>
@@ -21,7 +21,7 @@ export function Logo({ href = "/" }: { href?: string }) {
         </svg>
       </span>
       <span className="font-display text-2xl leading-none tracking-tight">
-        MSPaint<span className="text-vermilion">+</span>
+        draw<span className="text-vermilion">.app</span>
       </span>
     </Link>
   );
