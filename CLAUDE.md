@@ -7,6 +7,8 @@ a `ws` live server, and Prisma on Postgres, in a pnpm and Turborepo monorepo.
 
 - [docs/design-system.md](docs/design-system.md): UI tokens, component classes,
   canvas chrome, copy voice. Required for any UI work.
+- [docs/deployment.md](docs/deployment.md): the production stack in
+  `deploy/` (Docker, Caddy, one domain) and the Oracle Cloud setup.
 - [docs/conventions.md](docs/conventions.md): layout, auth helpers, the API
   and WS protocol, the shape `Payload` back-compat rules, migrations, security
   rules.

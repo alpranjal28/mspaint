@@ -1,0 +1,26 @@
+# HTTPS for $DOMAIN (certificate from Let's Encrypt, renewed automatically),
+# with one origin for everything so the refresh cookie stays first-party.
+{$DOMAIN} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		-Server
+	}
+
+	# /api/signin -> http:3030/signin
+	handle_path /api/* {
+		reverse_proxy http:3030
+	}
+
+	# WebSocket upgrades pass through as-is.
+	handle /ws* {
+		reverse_proxy ws:8080
+	}
+
+	handle {
+		reverse_proxy web:3000
+	}
+}

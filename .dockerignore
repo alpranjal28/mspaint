@@ -4,4 +4,7 @@
 **/.dockerignore
 **/.turbo
 **/.next
-**/.env*
+**/.env*.git
+**/test-results
+**/playwright-report
+**/blob-report

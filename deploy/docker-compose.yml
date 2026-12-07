@@ -1,0 +1,102 @@
+# Production stack: Postgres, the three apps and Caddy (HTTPS) on one host.
+# Settings come from deploy/.env (copy .env.example). Only Caddy's 80/443
+# are published; everything else is reachable only inside this network.
+#
+#   docker compose -f deploy/docker-compose.yml up -d --build
+#
+# See docs/deployment.md.
+name: mspaint-prod
+
+x-app: &app
+  build: &build
+    context: ..
+    dockerfile: deploy/Dockerfile
+    args:
+      NEXT_PUBLIC_HTTP_BACKEND_URL: https://${DOMAIN:?set DOMAIN in deploy/.env}/api
+      NEXT_PUBLIC_WS_BACKEND_URL: wss://${DOMAIN}/ws
+  restart: unless-stopped
+  logging: &logging
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+x-db-url: &db-url postgresql://mspaint:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/mspaint
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mspaint
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: mspaint
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mspaint -d mspaint"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    logging: *logging
+
+  # Applies pending migrations, then exits. The servers wait for it.
+  migrate:
+    <<: *app
+    build: { <<: *build, target: migrate }
+    image: mspaint/migrate
+    restart: "no"
+    environment:
+      DATABASE_URL: *db-url
+    depends_on:
+      postgres: { condition: service_healthy }
+
+  http:
+    <<: *app
+    build: { <<: *build, target: http }
+    image: mspaint/http
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *db-url
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in deploy/.env}
+      CORS_ORIGINS: https://${DOMAIN}
+      # One proxy (Caddy) in front: trust exactly one X-Forwarded-For hop.
+      TRUST_PROXY: "1"
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  ws:
+    <<: *app
+    build: { <<: *build, target: ws }
+    image: mspaint/ws
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: *db-url
+      JWT_SECRET: ${JWT_SECRET}
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+
+  web:
+    <<: *app
+    build: { <<: *build, target: web }
+    image: mspaint/web
+    depends_on: [http, ws]
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+      - "443:443/udp"
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [web, http, ws]
+    logging: *logging
+
+volumes:
+  postgres:
+  caddy_data:
+  caddy_config:
