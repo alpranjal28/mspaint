@@ -210,6 +210,15 @@ hard-coded colors allowed outside the tokens.
 Stroke widths: Thin `2`, Medium `4`, Bold `8`. Shapes saved without style
 render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`, no fill).
 
+### Highlighter
+
+A pencil mark drawn wide and see-through: `strokeWidth × 3 + 10` wide (16, 22
+and 34 for Thin, Medium and Bold) at 35% opacity, in the line colour. Each
+mark is one stroke, so where it crosses itself it doesn't get darker;
+separate marks do build up. It stacks like any shape, so to highlight
+something already drawn, draw the mark over it. The selection halo is drawn
+at full strength. Click anywhere on the mark's width to select it.
+
 ### Fill
 
 Rectangles (including rounded ones), ellipses, diamonds and triangles can be
@@ -269,7 +278,7 @@ use a quarter of the short side, at most 32.
 
 | Key | Action |
 | --- | --- |
-| `H` `V` `T` `L` `A` `P` | Hand, Select, Text, Line, Arrow, Pencil |
+| `H` `V` `T` `L` `A` `P` `M` | Hand, Select, Text, Line, Arrow, Pencil, Highlighter (marker) |
 | `R` `U` `O` `D` `G` | Rectangle, Rounded rectangle, Ellipse, Diamond, Triangle |
 | `E` | Eraser |
 | `Ctrl/⌘+Z` | Undo |

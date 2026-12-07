@@ -11,6 +11,7 @@ import {
   Minus,
   MousePointer2,
   Pencil,
+  Highlighter,
   Redo2,
   BringToFront,
   SendToBack,
@@ -29,6 +30,7 @@ export enum Tools {
   Rect = "rect",
   Ellipse = "ellipse",
   Pencil = "pencil",
+  Highlighter = "highlighter",
   Line = "line",
   Interact = "interact",
   Eraser = "eraser",
@@ -51,6 +53,7 @@ const DRAW_TOOLS: ToolDef[] = [
   { tool: Tools.Line, label: "Line", icon: Minus, shortcut: "L" },
   { tool: Tools.Arrow, label: "Arrow", icon: ArrowUpRight, shortcut: "A" },
   { tool: Tools.Pencil, label: "Pencil", icon: Pencil, shortcut: "P" },
+  { tool: Tools.Highlighter, label: "Highlighter", icon: Highlighter, shortcut: "M" },
 ];
 const SHAPE_TOOLS: ToolDef[] = [
   { tool: Tools.Rect, label: "Rectangle", icon: Square, shortcut: "R" },

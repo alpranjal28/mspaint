@@ -127,6 +127,9 @@ version.
   default when missing. For example, `LEGACY_STYLE` is `#FFFFFF` at `1.5` for
   unstyled shapes.
 - Prefer extending an existing shape over adding a new `type`:
+  - Highlighter is `pencil` with `highlight: true`, so old clients draw a
+    plain pencil line. Use `drawnWidth()` rather than `strokeWidth` wherever
+    the drawn width matters (render, halo, hit-testing).
   - Arrow is `line` with `arrowEnd: true`, so old clients still draw a line
     instead of nothing.
   - Rounded rectangle, diamond and triangle are `rect` with

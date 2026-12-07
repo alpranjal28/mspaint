@@ -34,6 +34,8 @@ interface LineProps {
 interface PencilProps {
   type: "pencil";
   points: { x: number; y: number }[];
+  /** Highlighter: wide and see-through. Old clients draw a normal pencil line. */
+  highlight?: boolean;
 }
 export interface TextProps {
   type: "text";

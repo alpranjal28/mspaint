@@ -90,6 +90,12 @@ function seededRandom(seed: string): () => number {
   };
 }
 
+// --- Highlighter ---
+// A pencil stroke drawn wide and see-through. One stroke() per mark, so where
+// a mark crosses itself it doesn't darken; separate marks do build up.
+const HIGHLIGHT_ALPHA = 0.35;
+const highlightWidth = (strokeWidth: number) => strokeWidth * 3 + 10;
+
 // --- Geometry ---
 type Point = { x: number; y: number };
 
@@ -1311,7 +1317,7 @@ export class Game {
           lastX: pos.x,
           lastY: pos.y,
         };
-        if (this.selectedTool === Tools.Pencil) {
+        if (this.isFreehand()) {
           this.pencilPoints = [{ x: pos.x, y: pos.y }];
         }
         this.startInteracting();
@@ -1397,7 +1403,7 @@ export class Game {
     } else if (this.drawing.active) {
       this.drawing.lastX = pos.x;
       this.drawing.lastY = pos.y;
-      if (this.selectedTool === Tools.Pencil) {
+      if (this.isFreehand()) {
         this.pencilPoints.push({ x: pos.x, y: pos.y });
       }
       this.render();
@@ -1805,8 +1811,29 @@ export class Game {
           type: "pencil",
           points: this.pencilPoints,
         };
+      case Tools.Highlighter:
+        return {
+          type: "pencil",
+          points: this.pencilPoints,
+          highlight: true,
+        };
     }
     return null;
+  }
+
+  private isFreehand(): boolean {
+    return (
+      this.selectedTool === Tools.Pencil ||
+      this.selectedTool === Tools.Highlighter
+    );
+  }
+
+  /** The width a shape is actually drawn at (highlighter marks are wider). */
+  private drawnWidth(payload: Payload): number {
+    const w = this.styleOf(payload).strokeWidth;
+    return payload.shape.type === "pencil" && payload.shape.highlight
+      ? highlightWidth(w)
+      : w;
   }
 
   // --- Rendering ---
@@ -1846,12 +1873,17 @@ export class Game {
           break;
         case "pencil":
           if (shape.points && shape.points.length > 0) {
+            this.ctx.save();
+            // The halo (fill: false) stays at full strength.
+            if (shape.highlight && opts.fill !== false)
+              this.ctx.globalAlpha *= HIGHLIGHT_ALPHA;
             this.ctx.beginPath();
             this.ctx.moveTo(shape.points[0]!.x, shape.points[0]!.y);
             shape.points.forEach((point) => {
               this.ctx.lineTo(point.x, point.y);
             });
             this.ctx.stroke();
+            this.ctx.restore();
           }
           break;
         case "text": {
@@ -2039,8 +2071,7 @@ export class Game {
       }
     } else {
       this.ctx.strokeStyle = selectionColor(0.4);
-      this.ctx.lineWidth =
-        this.styleOf(payload).strokeWidth + 8 / this.current.scale;
+      this.ctx.lineWidth = this.drawnWidth(payload) + 8 / this.current.scale;
       this.drawShape(payload, { fill: false });
     }
     this.ctx.restore();
@@ -2100,7 +2131,7 @@ export class Game {
       if (highlighted.has(tempShape.id) && !isMarkedForErasure) {
         this.drawSelectionHalo(tempShape);
       }
-      this.ctx.lineWidth = style.strokeWidth;
+      this.ctx.lineWidth = this.drawnWidth(tempShape);
       const color = isMarkedForErasure ? "gray" : style.color;
       this.ctx.strokeStyle = color;
       this.ctx.fillStyle = color;
@@ -2114,16 +2145,17 @@ export class Game {
     if (this.drawing.active) {
       const shape = this.createShape();
       if (shape) {
-        this.ctx.strokeStyle = this.style.color;
-        this.ctx.fillStyle = this.style.color;
-        this.ctx.lineWidth = this.style.strokeWidth;
-        this.drawShape({
+        const preview: Payload = {
           function: "draw",
           id: "preview",
           shape,
           ...this.styleFor(shape),
           timestamp: 0,
-        });
+        };
+        this.ctx.strokeStyle = this.style.color;
+        this.ctx.fillStyle = this.style.color;
+        this.ctx.lineWidth = this.drawnWidth(preview);
+        this.drawShape(preview);
       }
     }
 
@@ -2546,7 +2578,10 @@ export class Game {
           );
           const projX = p1.x + t * dx;
           const projY = p1.y + t * dy;
-          if (Math.hypot(point.x - projX, point.y - projY) <= strokeWidth) {
+          const reach = shape.highlight
+            ? Math.max(strokeWidth, this.drawnWidth(payload) / 2)
+            : strokeWidth;
+          if (Math.hypot(point.x - projX, point.y - projY) <= reach) {
             return true;
           }
         }
