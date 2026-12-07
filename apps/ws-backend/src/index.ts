@@ -6,7 +6,45 @@ import { prismaClient } from "@repo/db-config";
 import { IncomingMessage } from "http";
 import { randomUUID } from "crypto";
 
-const wss = new WebSocketServer({ port: 8080, host: "0.0.0.0" });
+// 1 MB per frame: a big pasted text or long stroke is far below this.
+const wss = new WebSocketServer({
+  port: 8080,
+  host: "0.0.0.0",
+  maxPayload: 1024 * 1024,
+});
+
+// Open sockets per user (tabs, devices). Past this, new ones are refused.
+const MAX_CONNECTIONS_PER_USER = 20;
+
+// Token bucket: `capacity` messages in a burst, refilled at `perSecond`.
+// Over the limit, messages are dropped rather than queued.
+class Bucket {
+  private tokens: number;
+  private last = Date.now();
+  constructor(
+    private capacity: number,
+    private perSecond: number
+  ) {
+    this.tokens = capacity;
+  }
+  take() {
+    const now = Date.now();
+    this.tokens = Math.min(
+      this.capacity,
+      this.tokens + ((now - this.last) / 1000) * this.perSecond
+    );
+    this.last = now;
+    if (this.tokens < 1) return false;
+    this.tokens -= 1;
+    return true;
+  }
+}
+// Every message. Dragging a big selection sends one move per shape per
+// frame, so this is generous: it only stops floods.
+const newMessageBucket = () => new Bucket(5000, 2000);
+// Messages that write a row (draw, erase, style, ...). A paste or undo of
+// many shapes fits in the burst; a sustained stream doesn't.
+const newWriteBucket = () => new Bucket(1000, 50);
 
 // Efficient room/user management
 const roomMap = new Map<number, Set<WebSocket>>();
@@ -170,6 +208,9 @@ const latestMoveMessages: Record<string, any> = {};
 
 wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
   console.log("new connection from", request.socket.remoteAddress);
+  // A bad frame (oversized, malformed) errors the socket; ws then closes it.
+  // Without a listener the error is unhandled and crashes the server.
+  ws.on("error", (error) => console.log("ws socket error:", error.message));
   const url = request.url;
   if (!url) {
     console.log("Connection closed: no URL provided");
@@ -190,6 +231,16 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     return;
   }
 
+  let open = 0;
+  userMap.forEach((c) => {
+    if (c.userId === userId) open++;
+  });
+  if (open >= MAX_CONNECTIONS_PER_USER) {
+    console.log("Connection closed: too many connections for", userId);
+    ws.close(1008, "Too many connections");
+    return;
+  }
+
   console.log("User", userId, "connected");
   const connection = {
     userId,
@@ -197,6 +248,13 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     connId: randomUUID(),
     username: "Someone",
     lastLaserAt: 0,
+    messages: newMessageBucket(),
+    writes: newWriteBucket(),
+    warned: false,
+  };
+  const dropped = (what: string) => {
+    if (!connection.warned) console.log("rate limit:", what, "from", userId);
+    connection.warned = true;
   };
   userMap.set(ws, connection);
   // Name for the cursor label; cursors work (as "Someone") until it resolves.
@@ -208,6 +266,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     .catch((e) => console.log("username lookup failed", e));
 
   const handleMessage = async (message: WebSocket.RawData) => {
+    if (!connection.messages.take()) return dropped("messages");
     let parsedData: any;
     try {
       parsedData = JSON.parse(message.toString());
@@ -321,6 +380,11 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       } catch {
         shapeId = parsedData.shapeId;
         action = parsedData.action;
+      }
+
+      // Moves only touch the DB through the debounce below.
+      if (action !== "move" && !connection.writes.take()) {
+        return dropped("writes");
       }
 
       // --- Shape actions ---

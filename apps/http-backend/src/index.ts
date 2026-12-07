@@ -4,6 +4,7 @@ import {
   issueAccessToken,
   hashPassword,
   checkPassword,
+  burnPasswordCheck,
   issueRefreshToken,
   verifyRefreshToken,
 } from "@repo/backend-common/config";
@@ -16,9 +17,28 @@ import cookieParser from "cookie-parser";
 import { prismaClient } from "@repo/db-config";
 import cors from "cors";
 import { generateShareCode } from "./tools.js";
+import { Limiter, byIp, rateLimit, tooMany, trustProxySetting } from "./rateLimit.js";
 
 const app = express();
 const port = process.env.PORT || 3030;
+// Behind a reverse proxy, req.ip is the proxy's address unless Express is
+// told how many hops to trust. Per-IP limits depend on it. See TRUST_PROXY.
+app.set("trust proxy", trustProxySetting());
+
+// --- Rate limits (per process, in memory) ---
+const MIN = 60_000;
+const limits = {
+  /** Sign-in attempts from one IP, right or wrong. */
+  signinIp: new Limiter(20, 15 * MIN),
+  /** Wrong passwords for one account, from anywhere: then it's locked for the window. */
+  signinFailures: new Limiter(5, 15 * MIN),
+  /** Accounts created from one IP. */
+  signupIp: new Limiter(5, 60 * MIN),
+  /** Token refreshes from one IP. */
+  refreshIp: new Limiter(60, 15 * MIN),
+  /** Share-code join attempts by one user (codes are guessable otherwise). */
+  joinUser: new Limiter(20, 15 * MIN),
+};
 
 // middleware
 // The refresh token lives in an httpOnly cookie, so the browser must be allowed
@@ -64,7 +84,7 @@ app.get("/", (req, res) => {
 
 // auth routes
 // signup user
-app.post("/signup", async (req, res) => {
+app.post("/signup", rateLimit(limits.signupIp, byIp, "sign-ups"), async (req, res) => {
   const parsedData = CreateUserSchema.safeParse(req.body);
   if (!parsedData.success) {
     res.status(400).json(validationError(parsedData.error));
@@ -84,7 +104,7 @@ app.post("/signup", async (req, res) => {
 
   // create user
   try {
-    const hashedPassword = hashPassword(parsedData.data.password);
+    const hashedPassword = await hashPassword(parsedData.data.password);
     const createdUser = await prismaClient.user.create({
       data: {
         username: parsedData.data.username,
@@ -101,9 +121,6 @@ app.post("/signup", async (req, res) => {
     res.cookie("refreshToken", refToken, refreshCookieOptions);
 
     res.json({ username: createdUser.username, token });
-
-    console.log("created user", createdUser);
-    // res.redirect("/");
   } catch (e) {
     res.status(400).json({ message: "User already exists" });
     return;
@@ -111,7 +128,7 @@ app.post("/signup", async (req, res) => {
 });
 
 // signin user
-app.post("/signin", async (req, res) => {
+app.post("/signin", rateLimit(limits.signinIp, byIp, "sign-in attempts"), async (req, res) => {
   try {
     const data = SignInSchema.safeParse(req.body);
     if (!data.success) {
@@ -119,22 +136,29 @@ app.post("/signin", async (req, res) => {
       return;
     }
 
-    // check if user exists
+    // Too many wrong passwords for this account: refuse, even a right one,
+    // until the window ends. Keyed by email so changing IP doesn't help.
+    const account = `email:${data.data.email.toLowerCase()}`;
+    const locked = limits.signinFailures.blockedFor(account);
+    if (locked) return tooMany(res, locked, "failed sign-ins for this account");
+
     const user = await prismaClient.user.findUnique({
       where: {
         email: data.data.email,
       },
     });
-    if (!user) {
-      res.status(400).json({ message: "User not found" });
+    // One answer for "no such account" and "wrong password", and the same
+    // bcrypt work for both, so neither the message nor the timing says
+    // whether an email is registered.
+    const ok = user
+      ? await checkPassword(data.data.password, user.password)
+      : await burnPasswordCheck(data.data.password);
+    if (!user || !ok) {
+      limits.signinFailures.hit(account);
+      res.status(401).json({ message: "Wrong email or password" });
       return;
     }
-
-    // check if password is correct
-    if (!checkPassword(data.data.password, user.password)) {
-      res.status(400).json({ message: "Invalid password" });
-      return;
-    }
+    limits.signinFailures.reset(account);
 
     const token = issueAccessToken(user.id, user.email);
     const refToken = issueRefreshToken(user.id, user.username);
@@ -149,7 +173,7 @@ app.post("/signin", async (req, res) => {
   }
 });
 
-app.post("/refresh-token", async (req, res) => {
+app.post("/refresh-token", rateLimit(limits.refreshIp, byIp, "refreshes"), async (req, res) => {
   try {
     const refreshToken = req.cookies.refreshToken;
     if (!refreshToken) {
@@ -251,7 +275,8 @@ app.post("/room", middleware, async (req, res) => {
 // or denies the request; until then the requester only sees a waiting screen.
 const DENY_COOLDOWN_MS = 10 * 60 * 1000;
 
-app.post("/room/join", middleware, async (req, res) => {
+const joinLimit = rateLimit(limits.joinUser, (req) => `user:${req.user.userId}`, "join attempts");
+app.post("/room/join", middleware, joinLimit, async (req, res) => {
   try {
     const code = String(req.body?.code ?? "").trim().toUpperCase();
     if (!code) {

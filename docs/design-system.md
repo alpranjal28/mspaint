@@ -382,6 +382,9 @@ not shadow browser essentials (`Ctrl+R`, `Ctrl+L`, `Ctrl+T`, and so on).
   - Good: "Couldn't load members".
   - Bad: "Request failed with status 500".
   - Pass a fallback to `errorMessage(err, "…")`.
+  - Auth errors are fixed: "Wrong email or password" (never which one), and
+    "Too many … Try again in N minutes." for rate limits. The server writes
+    both; show them as they are.
 - Hints say the consequence: "The current code stops working. Existing members
   keep access."
 - The product name is **MSPaint+**.

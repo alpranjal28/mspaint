@@ -2,7 +2,7 @@ import { createHmac } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { expect, test } from "@playwright/test";
-import { connectionStays, decodeJwt, req, signup } from "../../lib/api";
+import { connectionStays, decodeJwt, randomIp, req, signup } from "../../lib/api";
 
 // The dev secret: from the environment, or the .env.dev `pnpm dev:local` made.
 const SECRET =
@@ -23,7 +23,7 @@ const listRooms = (token: string) => req("GET", "/rooms", token).then((r) => r.s
 const refreshWith = async (cookie: string) => {
   const r = await fetch(`${process.env.E2E_API_URL ?? "http://localhost:3030"}/refresh-token`, {
     method: "POST",
-    headers: { cookie: `refreshToken=${cookie}` },
+    headers: { cookie: `refreshToken=${cookie}`, "x-forwarded-for": randomIp() },
   });
   return { status: r.status, body: await r.json().catch(() => null) };
 };

@@ -3,11 +3,29 @@ import { API_URL, TEST_EMAIL_DOMAIN, WS_URL } from "./env";
 
 export type Res = { status: number; body: any; headers: Headers };
 
-/** A JSON request to the HTTP API. `token` is sent as the Authorization header. */
-export async function req(method: string, path: string, token?: string | null, body?: unknown): Promise<Res> {
+/** A random client IP, so a request lands in its own per-IP rate-limit bucket. */
+export const randomIp = () => `10.${[0, 0, 0].map(() => Math.floor(Math.random() * 256)).join(".")}`;
+
+/**
+ * A JSON request to the HTTP API. `token` is sent as the Authorization header.
+ * Each request claims a random client IP (the dev server trusts
+ * X-Forwarded-For), so tests never trip each other's per-IP limits; pass `ip`
+ * to reuse one.
+ */
+export async function req(
+  method: string,
+  path: string,
+  token?: string | null,
+  body?: unknown,
+  ip: string = randomIp()
+): Promise<Res> {
   const r = await fetch(API_URL + path, {
     method,
-    headers: { "content-type": "application/json", ...(token && { Authorization: token }) },
+    headers: {
+      "content-type": "application/json",
+      "x-forwarded-for": ip,
+      ...(token && { Authorization: token }),
+    },
     ...(body !== undefined && { body: JSON.stringify(body) }),
   });
   return { status: r.status, body: await r.json().catch(() => null), headers: r.headers };

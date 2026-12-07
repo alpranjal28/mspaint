@@ -1,5 +1,6 @@
 import jwt from "jsonwebtoken";
 import bcrypt from "bcrypt";
+import { randomBytes } from "node:crypto";
 
 // Both servers must use the same secret. There is deliberately no fallback:
 // a guessable secret lets anyone mint a token for any account.
@@ -77,12 +78,22 @@ export function verifiedUser(token: string): string | null {
   }
 }
 
-// hash
-export function hashPassword(password: string) {
-  const salt = bcrypt.genSaltSync(10);
-  return bcrypt.hashSync(password, salt);
+// Passwords. Async on purpose: the sync versions block the event loop for
+// ~50-100ms each, so a burst of sign-ins would stall every other request.
+const BCRYPT_COST = 10;
+
+export function hashPassword(password: string): Promise<string> {
+  return bcrypt.hash(password, BCRYPT_COST);
 }
 
-export function checkPassword(password: string, hash: string) {
-  return bcrypt.compareSync(password, hash);
+export function checkPassword(password: string, hash: string): Promise<boolean> {
+  return bcrypt.compare(password, hash);
+}
+
+// A real hash of a random password, compared against when an email has no
+// account, so "no such user" takes as long as "wrong password".
+let dummyHash: Promise<string> | undefined;
+export function burnPasswordCheck(password: string): Promise<boolean> {
+  dummyHash ??= bcrypt.hash(randomBytes(16).toString("hex"), BCRYPT_COST);
+  return dummyHash.then((h) => bcrypt.compare(password, h)).then(() => false);
 }

@@ -1,6 +1,7 @@
 // Creates .env.dev (gitignored) with a random JWT_SECRET for local development,
 // once. `pnpm dev:local` loads it so both servers share the same secret.
-import { existsSync, writeFileSync } from "node:fs";
+// Keys added later are appended to an existing file when missing.
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 
 const file = new URL("../.env.dev", import.meta.url);
@@ -12,4 +13,13 @@ if (!existsSync(file)) {
     { mode: 0o600 }
   );
   console.log("Created .env.dev with a random JWT_SECRET");
+}
+
+// Lets the e2e tests set X-Forwarded-For, so each test gets its own
+// rate-limit bucket. Never set this in production unless a proxy sits in
+// front: clients could otherwise pick their own IP.
+const current = readFileSync(file, "utf8");
+if (!/^TRUST_PROXY=/m.test(current)) {
+  appendFileSync(file, `${current.endsWith("\n") ? "" : "\n"}TRUST_PROXY=true\n`);
+  console.log("Added TRUST_PROXY=true to .env.dev");
 }

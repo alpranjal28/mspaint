@@ -6,7 +6,8 @@
     "DATABASE_URL",
     "CORS_ORIGINS",
     "PORT",
-    "NODE_ENV"
+    "NODE_ENV",
+    "TRUST_PROXY"
   ],
   "tasks": {
     "build": {

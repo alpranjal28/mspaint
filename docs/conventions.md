@@ -41,7 +41,8 @@ pnpm db:down     # stop the database (data persists in volume mspaint_postgres)
   `DATABASE_URL=postgresql://mspaint:mspaint@localhost:5434/mspaint`.
 - The first `pnpm dev:local` writes `.env.dev` (gitignored) with a random
   `JWT_SECRET` and loads it for both servers. Delete the file to rotate the
-  secret, which signs everyone out.
+  secret, which signs everyone out. It also sets `TRUST_PROXY=true` (added to
+  an existing file if missing) so the e2e tests can pick their client IP.
 - If `pnpm` isn't on PATH, use `npx pnpm@8.15.6 …`.
 
 Gotchas:
@@ -190,7 +191,7 @@ version.
   - `403` signed in but not allowed
   - `404` not found
   - `409` conflict
-  - `429` cooldown
+  - `429` cooldown or rate limit, with a `Retry-After` header (seconds)
 - `middleware` verifies the JWT **and** that the user still exists. Put it on
   every route except signup, signin, refresh and logout.
 
@@ -204,7 +205,7 @@ A user may read or write a room only if they are its **owner** or have a
 
 | Method & path | Who | What |
 | --- | --- | --- |
-| `POST /signup`, `POST /signin` | anyone | Returns `{ token, username }` and sets the refresh cookie |
+| `POST /signup`, `POST /signin` | anyone | Returns `{ token, username }` and sets the refresh cookie. Sign-in failures are always `401` "Wrong email or password". |
 | `POST /refresh-token`, `POST /logout` | cookie | Rotate or clear the session |
 | `POST /room` | user | Create a room (you become its owner) |
 | `POST /room/join` | user | Request to join by share code: creates a **pending** request. If you were denied less than 10 minutes ago, returns `429`. |
@@ -221,13 +222,45 @@ A user may read or write a room only if they are its **owner** or have a
 CORS allows only listed origins, with credentials on. Set the list with
 `CORS_ORIGINS` (comma-separated).
 
+### Rate limits
+
+In [`rateLimit.ts`](../apps/http-backend/src/rateLimit.ts). Over a limit the
+route returns `429` with `Retry-After` and "Too many … Try again in N
+minutes."
+
+| Route | Limit | Counted per |
+| --- | --- | --- |
+| `POST /signin` | 20 per 15 min | IP |
+| `POST /signin` failures | 5 per 15 min, then locked even for the right password | email (lowercased); a success resets it |
+| `POST /signup` | 5 per hour | IP |
+| `POST /refresh-token` | 60 per 15 min | IP |
+| `POST /room/join` | 20 per 15 min | user |
+
+- Counters are **in memory, per process**: a restart clears them and two
+  instances don't share them. Move them to Redis or Postgres before running
+  more than one HTTP server.
+- The client IP is `req.ip`. Behind a reverse proxy, set `TRUST_PROXY` to the
+  number of proxy hops (e.g. `1`) so `X-Forwarded-For` is used. Without a
+  proxy, leave it unset: otherwise clients pick their own IP and dodge the
+  per-IP limits.
+
 ## WebSocket protocol (`apps/ws-backend`)
 
 - **Connecting:** `ws://localhost:8080?token=<access JWT>`. An invalid or
   missing token closes the connection immediately.
 - **Messages:** every message is JSON with a `type`. Malformed frames are
   ignored, because the handler is wrapped in try/catch so a bad frame never
-  crashes the server.
+  crashes the server. Each socket also has an `error` listener: without one,
+  a bad frame is an unhandled error and takes the process down.
+- **Limits:**
+  - A frame over **1 MB** closes the socket with code 1009.
+  - At most **20** open sockets per user; extra ones close with 1008.
+  - Per socket, messages are token buckets and the extra ones are dropped
+    silently, never queued:
+    - all messages: a burst of 5000, refilled at 2000/s (dragging a big
+      selection sends one `move` per shape per frame);
+    - `chat` messages that write a row (everything but `move`): a burst of
+      1000, refilled at 50/s.
 
 ### Client to server
 
@@ -293,6 +326,17 @@ These were all real holes once, so keep them closed:
 - Never trust ids from the client for authorization. Use `req.userId` or the
   socket's verified user.
 - Validate and type-check every WS field before use.
+- Anything anonymous or guessable is rate-limited (see
+  [Rate limits](#rate-limits)). A new endpoint that checks a secret (a
+  password, a code) needs a limiter too.
+- Sign-in never says whether an email exists: unknown email and wrong
+  password get the same `401` and both run a bcrypt compare
+  (`burnPasswordCheck`), so timing doesn't tell them apart either.
+- Passwords are 6 to 72 characters: bcrypt ignores anything past 72 bytes.
+  Hash with the async `hashPassword` / `checkPassword`, never the sync bcrypt
+  calls, which block every other request.
+- Share codes come from `crypto.randomInt`, never `Math.random`.
+- Never log request bodies or user rows: they hold passwords and hashes.
 
 ### Tokens
 
@@ -321,12 +365,15 @@ pnpm test:e2e --ui                          # watch and debug
 ```
 
 - `tests/api/`: HTTP and WebSocket behaviour without a browser: tokens
-  (`auth`), join approval and removal (`approval`), and what an outsider
-  can't do (`isolation`).
+  (`auth`), join approval and removal (`approval`), what an outsider
+  can't do (`isolation`), and the HTTP and WebSocket limits (`rate-limits`).
 - `tests/canvas/`: one spec per canvas feature, each a single test whose
   `test.step`s run in order.
 - `lib/api.ts`: `signup()`, `createRoom()`, `req()`, and `connect()` for a
-  WebSocket that records what it receives.
+  WebSocket that records what it receives. `req()` sends a random
+  `X-Forwarded-For` each time, so tests never share a per-IP limit; pass an
+  `ip` (from `randomIp()`) to reuse one. Hitting the API with plain `curl`
+  counts against your real localhost IP.
 - `lib/db.ts`: reads and writes the dev database via `docker exec psql`.
   `storedShapes(roomId)` returns what's saved; `insertStoredShape()` saves
   old-format data for back-compat tests.
