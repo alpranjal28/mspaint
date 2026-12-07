@@ -229,6 +229,22 @@ attaches it, and onto empty canvas detaches it. Deleting a shape leaves its
 connectors where they are, and undoing the delete re-attaches them.
 Duplicating shapes together with a connector attaches the copy to the copies.
 
+### Snapping and guides
+
+- **The grid is the background dots.** They pan and zoom with the canvas,
+  `GRID_SIZE` (24) world units apart. Zoomed far out, every 2nd (4th, ...)
+  dot shows, so they never get closer than 12px.
+- **Snap to grid** is off by default. The **Grid** toggle in the action bar
+  (or `Ctrl/⌘+'`) turns it on, and the choice is remembered per browser. When
+  on, new shapes (not pencil or highlighter), moves (the selection's top-left
+  corner), resize handles and line endpoints land on the grid.
+- **Shape snapping** is always on while moving. The selection's left, centre
+  and right line up with other shapes' left, centre and right within 6 screen
+  px, and likewise top, middle and bottom. It wins over the grid. A 1px pink
+  guide (`GUIDE_RGB` `240, 101, 149`) shows each alignment, running across
+  both shapes.
+- Holding `Alt` turns all snapping off for that gesture.
+
 ### Pencil smoothing
 
 Freehand strokes (pencil and highlighter) are drawn as curves through the
@@ -331,6 +347,8 @@ active tool.
 | `Ctrl/⌘+A` | Select all |
 | `Ctrl/⌘+D` | Duplicate |
 | `Ctrl/⌘+]` / `Ctrl/⌘+[` | Bring selection to front / send to back |
+| `Ctrl/⌘+'` | Toggle snap to grid |
+| Hold `Alt` while drawing, moving or resizing | Don't snap |
 | `Delete` / `Backspace` | Delete selection |
 | `Esc` | Clear selection / cancel; finishes text while typing |
 | `Enter` (one text selected) / double-click text | Edit the text |

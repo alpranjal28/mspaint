@@ -8,6 +8,7 @@ import {
   Eraser,
   Hand,
   LocateFixed,
+  Grid3x3,
   Minus,
   MousePointer2,
   Pencil,
@@ -181,18 +182,26 @@ function ActionButton({
   onClick,
   label,
   icon: Icon,
+  title = label,
+  pressed,
 }: {
   onClick: () => void;
   label: string;
   icon: LucideIcon;
+  title?: string;
+  /** Set for on/off toggles: shown like an active tool when on. */
+  pressed?: boolean;
 }) {
   return (
     <button
       type="button"
       onClick={onClick}
-      title={label}
+      title={title}
       aria-label={label}
-      className="flex h-10 items-center gap-2 rounded-xl px-3 text-sm font-medium text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+      aria-pressed={pressed}
+      className={`flex h-10 items-center gap-2 rounded-xl px-3 text-sm font-medium transition-colors ${
+        pressed ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
+      }`}
     >
       <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
       <span className="hidden md:inline">{label}</span>
@@ -368,13 +377,31 @@ export default function Canvas({
   const [fill, setFill] = useState<FillStyle>("none");
   const [fillColor, setFillColor] = useState(PALETTE[0]!.value);
   const [selectionCount, setSelectionCount] = useState(0);
+  // Remembered per browser: it's a working preference, not part of the room.
+  const [gridSnap, setGridSnap] = useState(
+    () => typeof window !== "undefined" && localStorage.getItem("mspaint:grid-snap") === "1"
+  );
+  const toggleGrid = () =>
+    setGridSnap((on) => {
+      localStorage.setItem("mspaint:grid-snap", on ? "0" : "1");
+      return !on;
+    });
+
+  useEffect(() => {
+    game?.setGridSnap(gridSnap);
+  }, [game, gridSnap]);
 
   // Single-key tool shortcuts. Game handles undo/redo/delete/duplicate itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      if ((e.ctrlKey || e.metaKey) && e.key === "'") {
+        e.preventDefault();
+        toggleGrid();
+        return;
+      }
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
       const tool = TOOL_BY_KEY.get(e.key.toLowerCase());
       if (tool) {
         e.preventDefault();
@@ -536,6 +563,13 @@ export default function Canvas({
           <ActionButton onClick={() => game?.undo()} label="Undo" icon={Undo2} />
           <ActionButton onClick={() => game?.redo()} label="Redo" icon={Redo2} />
           <Divider />
+          <ActionButton
+            onClick={toggleGrid}
+            label="Grid"
+            title="Snap to grid (Ctrl+'). Hold Alt to snap nothing."
+            icon={Grid3x3}
+            pressed={gridSnap}
+          />
           <ActionButton onClick={() => game?.recenterCanvas()} label="Re-center" icon={LocateFixed} />
           <Divider />
           <span className="flex items-center gap-2 px-3 text-xs font-medium text-white/60" title="Live connection">

@@ -90,6 +90,20 @@ function seededRandom(seed: string): () => number {
   };
 }
 
+// --- Snapping ---
+// The grid is the background dots: GRID_SIZE world units apart, panned and
+// zoomed with the canvas. Shape snapping lines a moving selection's edges and
+// centres up with other shapes'. Holding Alt turns both off.
+const GRID_SIZE = 24;
+const SNAP_DISTANCE = 6; // screen px
+const GUIDE_RGB = "240, 101, 149";
+interface Guide {
+  axis: "x" | "y"; // "x": a vertical line at x = at
+  at: number;
+  from: number;
+  to: number;
+}
+
 // --- Freehand ---
 const FREEHAND_MIN_STEP = 2; // screen px between recorded pencil points
 
@@ -222,6 +236,10 @@ export class Game {
 
   // State
   private current = { scale: 1, x: 0, y: 0 };
+  private gridSnap = false;
+  private guides: Guide[] = [];
+  private dragStartBox?: { minX: number; minY: number; maxX: number; maxY: number };
+  private lastDots = "";
   private target = { scale: 1, x: 0, y: 0 };
   private drawing = { active: false, startX: 0, startY: 0, lastX: 0, lastY: 0 };
   private pencilPoints: { x: number; y: number }[] = [];
@@ -893,6 +911,7 @@ export class Game {
    * click.
    */
   private prepareDetach() {
+    this.dragStartBox = this.getOverallBoundingBox() ?? undefined;
     this.bindSnapshots.clear();
     for (const p of this.selection.selectedShapes) {
       if (p.shape.type === "line" && (p.shape.startBind || p.shape.endBind))
@@ -1453,20 +1472,22 @@ export class Game {
         }
         break;
 
-      default:
+      default: {
         // Start drawing
+        const start = this.isFreehand() ? pos : this.snapPoint(pos, e);
         this.drawing = {
           active: true,
-          startX: pos.x,
-          startY: pos.y,
-          lastX: pos.x,
-          lastY: pos.y,
+          startX: start.x,
+          startY: start.y,
+          lastX: start.x,
+          lastY: start.y,
         };
         if (this.isFreehand()) {
           this.pencilPoints = [{ x: pos.x, y: pos.y }];
         }
         this.startInteracting();
         break;
+      }
     }
 
     this.animate();
@@ -1508,13 +1529,19 @@ export class Game {
           this.selection.resizeHandle === "start" ||
           this.selection.resizeHandle === "end"
         ) {
-          this.resizeLine(pos.x, pos.y);
+          const p = this.snapPoint(pos, e);
+          this.resizeLine(p.x, p.y);
         } else {
           this.detachSelectedLines();
-          this.resizeGroup(pos.x, pos.y, e);
+          const p = this.snapPoint(pos, e);
+          this.resizeGroup(p.x, p.y, e);
         }
       } else if (this.selection.isDragging) {
         this.detachSelectedLines();
+        // Everything below moves relative to pos: shifting it snaps the lot.
+        const snap = this.dragSnap(pos, e);
+        pos.x += snap.x;
+        pos.y += snap.y;
         // Move primary selected shape
         if (this.selection.selectedShape) {
           const offset = this.selection.shapeOffsets.get(
@@ -1552,8 +1579,9 @@ export class Game {
         this.render();
       }
     } else if (this.drawing.active) {
-      this.drawing.lastX = pos.x;
-      this.drawing.lastY = pos.y;
+      const end = this.isFreehand() ? pos : this.snapPoint(pos, e);
+      this.drawing.lastX = end.x;
+      this.drawing.lastY = end.y;
       if (this.isFreehand()) {
         // Skip points closer than ~2 screen px: they're hand jitter, and
         // they'd only make the stroke bigger to store and send.
@@ -1681,6 +1709,8 @@ export class Game {
         this.selection.isResizing = false;
         this.bindSnapshots.clear();
         this.detachPending = false;
+        this.guides = [];
+        this.dragStartBox = undefined;
         this.bindHints = [];
         this.originalPositions.clear();
         this.selection.originalBoundingBox = undefined;
@@ -2408,7 +2438,113 @@ export class Game {
   /** Moves received for shapes not on the canvas yet (see un-erase). */
   private pendingMoves = new Map<string, Payload>();
 
+  // --- Snapping ---
+  public setGridSnap(on: boolean): void {
+    this.gridSnap = on;
+    this.render();
+  }
+
+  /** Rounds a pointer position to the grid, when grid snapping is on. */
+  private snapPoint(pos: Point, e?: { altKey: boolean }): Point {
+    if (!this.gridSnap || e?.altKey) return pos;
+    return {
+      x: Math.round(pos.x / GRID_SIZE) * GRID_SIZE,
+      y: Math.round(pos.y / GRID_SIZE) * GRID_SIZE,
+    };
+  }
+
+  /**
+   * How far to nudge a drag so the selection lines up: with another shape's
+   * edge or centre if one is within SNAP_DISTANCE, otherwise with the grid
+   * (when on). Sets the guides to draw.
+   */
+  private dragSnap(pos: Point, e: MouseEvent): Point {
+    this.guides = [];
+    const start = this.dragStartBox;
+    if (!start || e.altKey) return { x: 0, y: 0 };
+    const dx = pos.x - this.selection.startX;
+    const dy = pos.y - this.selection.startY;
+    const box = { minX: start.minX + dx, minY: start.minY + dy, maxX: start.maxX + dx, maxY: start.maxY + dy };
+    const mine = [box.minX, (box.minX + box.maxX) / 2, box.maxX];
+    const mineY = [box.minY, (box.minY + box.maxY) / 2, box.maxY];
+    const selected = new Set(this.selection.selectedShapes.map((s) => s.id));
+    const reach = SNAP_DISTANCE / this.current.scale;
+    let bestX: { d: number; at: number; other: { minY: number; maxY: number } } | undefined;
+    let bestY: { d: number; at: number; other: { minX: number; maxX: number } } | undefined;
+    for (const s of this.tempShapes) {
+      if (selected.has(s.id)) continue;
+      const b = this.getShapeBoundingBox(s);
+      if (!b) continue;
+      for (const at of [b.minX, (b.minX + b.maxX) / 2, b.maxX]) {
+        for (const m of mine) {
+          const d = at - m;
+          if (Math.abs(d) <= reach && (!bestX || Math.abs(d) < Math.abs(bestX.d)))
+            bestX = { d, at, other: b };
+        }
+      }
+      for (const at of [b.minY, (b.minY + b.maxY) / 2, b.maxY]) {
+        for (const m of mineY) {
+          const d = at - m;
+          if (Math.abs(d) <= reach && (!bestY || Math.abs(d) < Math.abs(bestY.d)))
+            bestY = { d, at, other: b };
+        }
+      }
+    }
+    const grid = (v: number) => (this.gridSnap ? Math.round(v / GRID_SIZE) * GRID_SIZE - v : 0);
+    const snapX = bestX ? bestX.d : grid(box.minX);
+    const snapY = bestY ? bestY.d : grid(box.minY);
+    // Guides run across both shapes, after the nudge.
+    const top = box.minY + snapY;
+    const bottom = box.maxY + snapY;
+    const left = box.minX + snapX;
+    const right = box.maxX + snapX;
+    if (bestX)
+      this.guides.push({ axis: "x", at: bestX.at, from: Math.min(top, bestX.other.minY), to: Math.max(bottom, bestX.other.maxY) });
+    if (bestY)
+      this.guides.push({ axis: "y", at: bestY.at, from: Math.min(left, bestY.other.minX), to: Math.max(right, bestY.other.maxX) });
+    return { x: snapX, y: snapY };
+  }
+
+  private drawGuides() {
+    if (!this.guides.length || !this.selection.isDragging) return;
+    const ctx = this.ctx;
+    const pad = 8 / this.current.scale;
+    ctx.save();
+    ctx.strokeStyle = `rgb(${GUIDE_RGB})`;
+    ctx.lineWidth = 1 / this.current.scale;
+    ctx.beginPath();
+    for (const g of this.guides) {
+      if (g.axis === "x") {
+        ctx.moveTo(g.at, g.from - pad);
+        ctx.lineTo(g.at, g.to + pad);
+      } else {
+        ctx.moveTo(g.from - pad, g.at);
+        ctx.lineTo(g.to + pad, g.at);
+      }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  /**
+   * Keeps the page's background dots in step with pan and zoom, so they are
+   * the snapping grid. Zoomed far out, every 2nd (4th...) dot shows instead.
+   */
+  private syncDots() {
+    const parent = this.canvas.parentElement;
+    if (!parent) return;
+    let step = GRID_SIZE * this.current.scale;
+    while (step < 12) step *= 2;
+    const key = `${step}|${this.current.x}|${this.current.y}`;
+    if (key === this.lastDots) return;
+    this.lastDots = key;
+    parent.style.backgroundSize = `${step}px ${step}px`;
+    // Dots sit at the centre of each tile: shift by half a tile onto world 0.
+    parent.style.backgroundPosition = `${this.current.x - step / 2}px ${this.current.y - step / 2}px`;
+  }
+
   private render() {
+    this.syncDots();
     // Stable: equal z (old shapes have none) keeps load and arrival order.
     this.tempShapes.sort((a, b) => this.zOf(a) - this.zOf(b));
     // Connectors follow their shapes, however those shapes changed.
@@ -2497,6 +2633,7 @@ export class Game {
       this.ctx.strokeRect(marquee.x, marquee.y, marquee.width, marquee.height);
     }
     this.drawBindHints();
+    this.drawGuides();
     this.shapeBoundingBox();
     this.drawLasers();
     this.drawRemoteCursors();
