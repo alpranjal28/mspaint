@@ -1,12 +1,19 @@
 import { authedRequest } from "../src/lib/auth";
 
 // shapes
+/**
+ * Rectangles, plus shapes drawn inside a rectangle's box. A variant is a `kind`
+ * rather than a new `type` so moving, resizing and syncing are shared, and an
+ * older client still draws something sensible (a plain rectangle).
+ */
+export type RectKind = "rounded" | "diamond" | "triangle";
 interface RectProps {
   type: "rect";
   x: number;
   y: number;
-  width: number;
+  width: number; // may be negative on old data: use normalized bounds
   height: number;
+  kind?: RectKind;
 }
 interface EllipseProps {
   type: "ellipse";
@@ -49,16 +56,25 @@ export interface Payload {
   color?: string;
   /** Stroke width in canvas units. Missing on shapes drawn before styling existed. */
   strokeWidth?: number;
+  /** Interior of rect/ellipse shapes. Missing means no fill. */
+  fill?: FillStyle;
   timestamp: number;
 }
+
+export type FillStyle = "none" | "solid" | "hatch";
 
 export interface ShapeStyle {
   color: string;
   strokeWidth: number;
+  fill: FillStyle;
 }
 
 // Shapes saved before styling existed render exactly as they used to.
-export const LEGACY_STYLE: ShapeStyle = { color: "#FFFFFF", strokeWidth: 1.5 };
+export const LEGACY_STYLE: ShapeStyle = {
+  color: "#FFFFFF",
+  strokeWidth: 1.5,
+  fill: "none",
+};
 
 // actions
 export type ActionType = "draw" | "erase" | "move";

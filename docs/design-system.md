@@ -208,7 +208,22 @@ hard-coded colors allowed outside the tokens.
 | Gray | `#868E96` |
 
 Stroke widths: Thin `2`, Medium `4`, Bold `8`. Shapes saved without style
-render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`).
+render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`, no fill).
+
+### Fill
+
+Rectangles (including rounded ones), ellipses, diamonds and triangles can be
+filled. The fill row appears in the style panel only for shape tools and the
+Select tool.
+
+| Fill | Looks like |
+| --- | --- |
+| None (default) | Outline only. Only the edge is clickable. |
+| Solid | The stroke colour mixed 35% into the canvas colour: opaque but darker than the outline, so the edge still reads. |
+| Hatch | Diagonal strokes in the stroke colour, half the stroke width, clipped to the shape. Spacing grows with stroke width. |
+
+Filled shapes can be selected by clicking anywhere inside them. Rounded corners
+use a quarter of the short side, at most 32.
 
 ### Selection
 
@@ -243,7 +258,9 @@ render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`).
 
 | Key | Action |
 | --- | --- |
-| `H` `V` `T` `L` `A` `P` `R` `O` `E` | Hand, Select, Text, Line, Arrow, Pencil, Rectangle, Ellipse, Eraser |
+| `H` `V` `T` `L` `A` `P` | Hand, Select, Text, Line, Arrow, Pencil |
+| `R` `U` `O` `D` `G` | Rectangle, Rounded rectangle, Ellipse, Diamond, Triangle |
+| `E` | Eraser |
 | `Ctrl/⌘+Z` | Undo |
 | `Ctrl/⌘+Shift+Z`, `Ctrl/⌘+Y` | Redo |
 | `Ctrl/⌘+A` | Select all |

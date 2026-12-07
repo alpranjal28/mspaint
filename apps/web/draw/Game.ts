@@ -6,6 +6,7 @@ import getExistingShapes, {
   ShapeStyle,
   LEGACY_STYLE,
   TextProps,
+  RectKind,
 } from "./http";
 
 // Extend Window interface to store mouse position
@@ -58,6 +59,90 @@ interface TextEditor {
 // handles). Shapes are never recolored, so their own color stays visible.
 const SELECTION_RGB = "124, 156, 255";
 const selectionColor = (alpha: number) => `rgba(${SELECTION_RGB}, ${alpha})`;
+
+// --- Fill ---
+// "Solid" is the stroke colour mixed into the canvas colour: opaque (it covers
+// what's behind) yet darker than the outline, so the edge still reads.
+const CANVAS_RGB = [0x17, 0x16, 0x1b];
+const SOLID_FILL_STRENGTH = 0.35;
+function solidFillColor(color: string): string {
+  const m = /^#([0-9a-f]{6})$/i.exec(color);
+  if (!m) return color;
+  const n = parseInt(m[1]!, 16);
+  const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c, i) =>
+    Math.round(CANVAS_RGB[i]! + (c - CANVAS_RGB[i]!) * SOLID_FILL_STRENGTH)
+  );
+  return `rgb(${rgb.join(", ")})`;
+}
+
+// --- Geometry ---
+type Point = { x: number; y: number };
+
+/** A rect's box with positive width/height (old data may be negative). */
+function normRect(s: { x: number; y: number; width: number; height: number }) {
+  return {
+    x: Math.min(s.x, s.x + s.width),
+    y: Math.min(s.y, s.y + s.height),
+    w: Math.abs(s.width),
+    h: Math.abs(s.height),
+  };
+}
+
+/** Corner points of the polygon variants, inside their box. */
+function polygonOf(s: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  kind?: RectKind;
+}): Point[] | null {
+  const { x, y, w, h } = normRect(s);
+  if (s.kind === "diamond") {
+    return [
+      { x: x + w / 2, y },
+      { x: x + w, y: y + h / 2 },
+      { x: x + w / 2, y: y + h },
+      { x, y: y + h / 2 },
+    ];
+  }
+  if (s.kind === "triangle") {
+    return [
+      { x: x + w / 2, y },
+      { x: x + w, y: y + h },
+      { x, y: y + h },
+    ];
+  }
+  return null;
+}
+
+/** Corner radius of a rounded rect: a quarter of the short side, at most 32. */
+function cornerRadius(w: number, h: number) {
+  return Math.min(Math.min(w, h) / 4, 32);
+}
+
+function distToSegment(p: Point, a: Point, b: Point) {
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const len2 = dx * dx + dy * dy;
+  const t = len2
+    ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
+    : 0;
+  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
+}
+
+function pointInPolygon(p: Point, pts: Point[]) {
+  let inside = false;
+  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+    const a = pts[i]!;
+    const b = pts[j]!;
+    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) {
+      inside = !inside;
+    }
+  }
+  return inside;
+}
+
+const isFillable = (shape: Shapes) => shape.type === "rect" || shape.type === "ellipse";
 
 // Live cursors of other people in the room.
 interface RemoteCursor {
@@ -124,7 +209,7 @@ export class Game {
   private lastCursorSent = 0;
   private cursorPurge?: number;
   /** Style applied to new shapes (and to the selection when it changes). */
-  private style: ShapeStyle = { color: "#FFFFFF", strokeWidth: 2 };
+  private style: ShapeStyle = { color: "#FFFFFF", strokeWidth: 2, fill: "none" };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -224,6 +309,7 @@ export class Game {
           if (message.color !== undefined) existing.color = message.color;
           if (message.strokeWidth !== undefined)
             existing.strokeWidth = message.strokeWidth;
+          if (message.fill !== undefined) existing.fill = message.fill;
         }
         break;
       case "un-erase":
@@ -428,13 +514,21 @@ export class Game {
     return {
       color: payload.color ?? LEGACY_STYLE.color,
       strokeWidth: payload.strokeWidth ?? LEGACY_STYLE.strokeWidth,
+      fill: payload.fill ?? LEGACY_STYLE.fill,
     };
+  }
+
+  /** The current style as stored on a new shape: fill only where it applies. */
+  private styleFor(shape: Shapes): Partial<ShapeStyle> {
+    const { fill, ...stroke } = this.style;
+    return isFillable(shape) ? { ...stroke, fill } : stroke;
   }
 
   // Persists through the "move" path: the server stores the whole payload.
   private applyStyleTo(payload: Payload, style: ShapeStyle) {
     payload.color = style.color;
     payload.strokeWidth = style.strokeWidth;
+    if (isFillable(payload.shape)) payload.fill = style.fill;
     payload.timestamp = Date.now();
     payload.function = "move";
     this.sendShapeMessage(payload);
@@ -445,10 +539,13 @@ export class Game {
     this.style = { ...this.style, ...style };
     for (const shape of this.selection.selectedShapes) {
       const oldStyle = this.styleOf(shape);
-      const newStyle = { ...oldStyle, ...style };
+      const patch = { ...style };
+      if (!isFillable(shape.shape)) delete patch.fill; // lines, pencil, text
+      const newStyle = { ...oldStyle, ...patch };
       if (
         oldStyle.color === newStyle.color &&
-        oldStyle.strokeWidth === newStyle.strokeWidth
+        oldStyle.strokeWidth === newStyle.strokeWidth &&
+        oldStyle.fill === newStyle.fill
       )
         continue;
       this.applyStyleTo(shape, newStyle);
@@ -1327,7 +1424,7 @@ export class Game {
               function: "draw",
               shape: shape,
               id,
-              ...this.style,
+              ...this.styleFor(shape),
               timestamp: Date.now(),
             };
 
@@ -1514,13 +1611,12 @@ export class Game {
     if (!payload || !payload.shape) return false;
     const { shape } = payload;
     switch (shape.type) {
-      case "rect":
+      case "rect": {
+        const r = normRect(shape);
         return (
-          shape.x >= startX &&
-          shape.x + shape.width <= endX &&
-          shape.y >= startY &&
-          shape.y + shape.height <= endY
+          r.x >= startX && r.x + r.w <= endX && r.y >= startY && r.y + r.h <= endY
         );
+      }
       case "ellipse":
         return (
           shape.x - shape.rx >= startX &&
@@ -1567,13 +1663,28 @@ export class Game {
     const { startX, startY, lastX, lastY } = this.drawing;
     switch (this.selectedTool) {
       case Tools.Rect:
+      case Tools.RoundRect:
+      case Tools.Diamond:
+      case Tools.Triangle: {
+        // Not a module-level map: Tools comes from Canvas.tsx, which imports
+        // this file, so the enum isn't defined yet when this module loads.
+        const kind: RectKind | undefined =
+          this.selectedTool === Tools.RoundRect
+            ? "rounded"
+            : this.selectedTool === Tools.Diamond
+              ? "diamond"
+              : this.selectedTool === Tools.Triangle
+                ? "triangle"
+                : undefined;
         return {
           type: "rect",
-          x: startX,
-          y: startY,
-          width: lastX - startX,
-          height: lastY - startY,
+          x: Math.min(startX, lastX),
+          y: Math.min(startY, lastY),
+          width: Math.abs(lastX - startX),
+          height: Math.abs(lastY - startY),
+          ...(kind && { kind }),
         };
+      }
       case Tools.Ellipse:
         return {
           type: "ellipse",
@@ -1602,25 +1713,23 @@ export class Game {
   }
 
   // --- Rendering ---
-  private drawShape(tempShape: Payload): void {
+  /**
+   * Draws one shape with the context's current stroke/fill settings.
+   * `color` is the fill colour source (it differs from the shape's own colour
+   * while the eraser marks it); `fill: false` draws the outline only (halo).
+   */
+  private drawShape(
+    tempShape: Payload,
+    opts: { fill?: boolean; color?: string } = {}
+  ): void {
     if (tempShape.function === "draw" || tempShape.function === "move") {
       const { shape } = tempShape;
 
       switch (shape.type) {
         case "rect":
-          this.ctx.strokeRect(shape.x, shape.y, shape.width, shape.height);
-          break;
         case "ellipse":
-          this.ctx.beginPath();
-          this.ctx.ellipse(
-            shape.x,
-            shape.y,
-            shape.rx,
-            shape.ry,
-            0,
-            0,
-            Math.PI * 2
-          );
+          if (opts.fill !== false) this.fillShape(tempShape, opts.color);
+          this.traceShape(shape);
           this.ctx.stroke();
           break;
         case "line":
@@ -1660,6 +1769,57 @@ export class Game {
         }
       }
     }
+  }
+
+  /** Puts a rect-family or ellipse outline in the current path. */
+  private traceShape(shape: Shapes) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    if (shape.type === "ellipse") {
+      ctx.ellipse(shape.x, shape.y, Math.abs(shape.rx), Math.abs(shape.ry), 0, 0, Math.PI * 2);
+      return;
+    }
+    if (shape.type !== "rect") return;
+    const pts = polygonOf(shape);
+    if (pts) {
+      ctx.moveTo(pts[0]!.x, pts[0]!.y);
+      for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
+      ctx.closePath();
+      return;
+    }
+    const { x, y, w, h } = normRect(shape);
+    if (shape.kind === "rounded") ctx.roundRect(x, y, w, h, cornerRadius(w, h));
+    else ctx.rect(x, y, w, h);
+  }
+
+  private fillShape(payload: Payload, colorOverride?: string) {
+    const { fill, color, strokeWidth } = this.styleOf(payload);
+    if (fill === "none" || !isFillable(payload.shape)) return;
+    const ctx = this.ctx;
+    const base = colorOverride ?? color;
+    ctx.save();
+    this.traceShape(payload.shape);
+    if (fill === "solid") {
+      ctx.fillStyle = solidFillColor(base);
+      ctx.fill();
+    } else {
+      // Hatch: diagonal strokes clipped to the shape, spaced by stroke width.
+      const b = this.getShapeBoundingBox(payload);
+      if (b) {
+        ctx.clip();
+        const gap = Math.max(7, strokeWidth * 3.5);
+        const h = b.maxY - b.minY;
+        ctx.strokeStyle = base;
+        ctx.lineWidth = Math.max(1, strokeWidth * 0.5);
+        ctx.beginPath();
+        for (let x = b.minX - h; x <= b.maxX; x += gap) {
+          ctx.moveTo(x, b.maxY);
+          ctx.lineTo(x + h, b.minY);
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 
   // Two strokes back from the tip; head size grows with stroke width.
@@ -1729,7 +1889,7 @@ export class Game {
       this.ctx.strokeStyle = selectionColor(0.4);
       this.ctx.lineWidth =
         this.styleOf(payload).strokeWidth + 8 / this.current.scale;
-      this.drawShape(payload);
+      this.drawShape(payload, { fill: false });
     }
     this.ctx.restore();
   }
@@ -1783,7 +1943,7 @@ export class Game {
       this.ctx.fillStyle = color;
       this.ctx.globalAlpha = isMarkedForErasure ? 0.5 : 1;
 
-      this.drawShape(tempShape);
+      this.drawShape(tempShape, { color });
       this.ctx.globalAlpha = 1; // Reset alpha
     });
 
@@ -1798,7 +1958,7 @@ export class Game {
           function: "draw",
           id: "preview",
           shape,
-          ...this.style,
+          ...this.styleFor(shape),
           timestamp: 0,
         });
       }
@@ -2046,7 +2206,7 @@ export class Game {
         function: "draw",
         id: `${Math.random() * 11}`,
         shape: { type: "text", x: ed.x, y: ed.y, text, fontSize: ed.fontSize },
-        ...this.style,
+        strokeWidth: this.style.strokeWidth,
         color: ed.color,
         timestamp: Date.now(),
       };
@@ -2142,28 +2302,35 @@ export class Game {
     if (!payload || !payload.shape) return false;
     const { shape } = payload;
     const strokeWidth = 7; // Adjust as needed for hit detection
+    // Outlines are picked near the edge; filled shapes anywhere inside.
+    const filled = this.styleOf(payload).fill !== "none";
+    const edge = strokeWidth + this.styleOf(payload).strokeWidth / 2;
     switch (shape.type) {
       case "rect": {
-        const nearLeft = Math.abs(point.x - shape.x) <= strokeWidth;
-        const nearRight =
-          Math.abs(point.x - (shape.x + shape.width)) <= strokeWidth;
-        const nearTop = Math.abs(point.y - shape.y) <= strokeWidth;
-        const nearBottom =
-          Math.abs(point.y - (shape.y + shape.height)) <= strokeWidth;
-        const withinX = point.x >= shape.x && point.x <= shape.x + shape.width;
-        const withinY = point.y >= shape.y && point.y <= shape.y + shape.height;
-        return (
-          ((nearLeft || nearRight) && withinY) ||
-          ((nearTop || nearBottom) && withinX)
-        );
+        const pts = polygonOf(shape);
+        if (pts) {
+          if (filled && pointInPolygon(point, pts)) return true;
+          return pts.some(
+            (p, i) => distToSegment(point, p, pts[(i + 1) % pts.length]!) <= edge
+          );
+        }
+        const { x, y, w, h } = normRect(shape);
+        const withinX = point.x >= x - edge && point.x <= x + w + edge;
+        const withinY = point.y >= y - edge && point.y <= y + h + edge;
+        if (filled && withinX && withinY) return true;
+        const nearX = Math.abs(point.x - x) <= edge || Math.abs(point.x - (x + w)) <= edge;
+        const nearY = Math.abs(point.y - y) <= edge || Math.abs(point.y - (y + h)) <= edge;
+        return (nearX && withinY) || (nearY && withinX);
       }
       case "ellipse": {
-        // Hit test for ellipse border (approximate)
-        const dx = (point.x - shape.x) / (shape.rx || 1);
-        const dy = (point.y - shape.y) / (shape.ry || 1);
+        // Distance from the border, approximated in normalized space.
+        const rx = Math.abs(shape.rx) || 1;
+        const ry = Math.abs(shape.ry) || 1;
+        const dx = (point.x - shape.x) / rx;
+        const dy = (point.y - shape.y) / ry;
         const dist = Math.sqrt(dx * dx + dy * dy);
-        // Consider a hit if close to the border (within strokeWidth in normalized space)
-        return Math.abs(dist - 1) * Math.max(shape.rx, shape.ry) <= strokeWidth;
+        if (filled && dist <= 1) return true;
+        return Math.abs(dist - 1) * Math.max(rx, ry) <= edge;
       }
       case "line": {
         const dx = shape.x2 - shape.x;
@@ -2228,13 +2395,10 @@ export class Game {
 
     const s = shape.shape;
     switch (s.type) {
-      case "rect":
-        return {
-          minX: s.x,
-          minY: s.y,
-          maxX: s.x + s.width,
-          maxY: s.y + s.height,
-        };
+      case "rect": {
+        const r = normRect(s);
+        return { minX: r.x, minY: r.y, maxX: r.x + r.w, maxY: r.y + r.h };
+      }
       case "ellipse":
         return {
           minX: s.x - s.rx,

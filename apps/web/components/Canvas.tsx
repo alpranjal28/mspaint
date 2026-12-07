@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowUpRight,
   Circle,
+  Diamond,
   Eraser,
   Hand,
   LocateFixed,
@@ -12,11 +13,14 @@ import {
   Pencil,
   Redo2,
   Square,
+  SquareRoundCorner,
+  Triangle,
   Type,
   Undo2,
   type LucideIcon,
 } from "lucide-react";
 import { Game } from "../draw/Game";
+import type { FillStyle } from "../draw/http";
 import { JoinRequests, type JoinRequest } from "./JoinRequests";
 
 export enum Tools {
@@ -29,6 +33,9 @@ export enum Tools {
   Hand = "hand",
   Text = "text",
   Arrow = "arrow",
+  RoundRect = "roundrect",
+  Diamond = "diamond",
+  Triangle = "triangle",
 }
 
 type ToolDef = { tool: Tools; label: string; icon: LucideIcon; shortcut: string };
@@ -45,8 +52,12 @@ const DRAW_TOOLS: ToolDef[] = [
 ];
 const SHAPE_TOOLS: ToolDef[] = [
   { tool: Tools.Rect, label: "Rectangle", icon: Square, shortcut: "R" },
+  { tool: Tools.RoundRect, label: "Rounded", icon: SquareRoundCorner, shortcut: "U" },
   { tool: Tools.Ellipse, label: "Ellipse", icon: Circle, shortcut: "O" },
+  { tool: Tools.Diamond, label: "Diamond", icon: Diamond, shortcut: "D" },
+  { tool: Tools.Triangle, label: "Triangle", icon: Triangle, shortcut: "G" },
 ];
+const SHAPE_TOOL_SET = new Set(SHAPE_TOOLS.map((d) => d.tool));
 const ERASE_TOOLS: ToolDef[] = [
   { tool: Tools.Eraser, label: "Eraser", icon: Eraser, shortcut: "E" },
 ];
@@ -74,6 +85,36 @@ const WIDTHS = [
   { name: "Medium", value: 4 },
   { name: "Bold", value: 8 },
 ];
+const FILLS: { name: string; value: FillStyle }[] = [
+  { name: "No fill", value: "none" },
+  { name: "Solid fill", value: "solid" },
+  { name: "Hatched fill", value: "hatch" },
+];
+
+/** A small preview of a fill style, drawn in the given colour. */
+function FillSwatch({ fill, color }: { fill: FillStyle; color: string }) {
+  const background =
+    fill === "solid"
+      ? { backgroundColor: `color-mix(in srgb, ${color} 45%, transparent)` }
+      : fill === "hatch"
+        ? {
+            backgroundImage: `repeating-linear-gradient(-45deg, ${color} 0 1.5px, transparent 1.5px 4.5px)`,
+          }
+        : {};
+  return (
+    <span
+      className="relative h-5 w-5 overflow-hidden rounded-[5px] border-2"
+      style={{ borderColor: color, ...background }}
+    >
+      {fill === "none" && (
+        <span
+          className="absolute left-1/2 top-1/2 h-[2px] w-[140%] -translate-x-1/2 -translate-y-1/2 -rotate-45"
+          style={{ backgroundColor: color }}
+        />
+      )}
+    </span>
+  );
+}
 
 function ToolButton({
   def,
@@ -137,13 +178,19 @@ function Divider({ vertical = false }: { vertical?: boolean }) {
 function StylePanel({
   color,
   strokeWidth,
+  fill,
+  showFill,
   onColor,
   onWidth,
+  onFill,
 }: {
   color: string;
   strokeWidth: number;
+  fill: FillStyle;
+  showFill: boolean;
   onColor: (c: string) => void;
   onWidth: (w: number) => void;
+  onFill: (f: FillStyle) => void;
 }) {
   return (
     <div className={`${PANEL} flex-col`} role="group" aria-label="Stroke style">
@@ -191,6 +238,26 @@ function StylePanel({
           />
         </button>
       ))}
+      {showFill && (
+        <>
+          <Divider vertical />
+          {FILLS.map((f) => (
+            <button
+              key={f.value}
+              type="button"
+              onClick={() => onFill(f.value)}
+              title={f.name}
+              aria-label={f.name}
+              aria-pressed={fill === f.value}
+              className={`grid h-8 w-8 place-items-center rounded-lg sm:w-full ${
+                fill === f.value ? "bg-sun" : "hover:bg-white/10"
+              }`}
+            >
+              <FillSwatch fill={f.value} color={fill === f.value ? "#1B1A1F" : color} />
+            </button>
+          ))}
+        </>
+      )}
     </div>
   );
 }
@@ -213,6 +280,7 @@ export default function Canvas({
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [color, setColor] = useState(PALETTE[0]!.value);
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[0]!.value);
+  const [fill, setFill] = useState<FillStyle>("none");
 
   // Single-key tool shortcuts. Game handles undo/redo/delete/duplicate itself.
   useEffect(() => {
@@ -238,7 +306,13 @@ export default function Canvas({
     setStrokeWidth(w);
     game?.setStyle({ strokeWidth: w });
   };
+  const changeFill = (f: FillStyle) => {
+    setFill(f);
+    game?.setStyle({ fill: f });
+  };
   const showStyle = selectedTool !== Tools.Hand && selectedTool !== Tools.Eraser;
+  // Select tool too: it restyles the selection, which may hold shapes.
+  const showFill = SHAPE_TOOL_SET.has(selectedTool) || selectedTool === Tools.Interact;
 
   useEffect(() => {
     if (game) {
@@ -248,7 +322,7 @@ export default function Canvas({
 
   // A new Game starts with default style; give it the panel's current choice.
   useEffect(() => {
-    game?.setStyle({ color, strokeWidth });
+    game?.setStyle({ color, strokeWidth, fill });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game]);
 
@@ -313,8 +387,11 @@ export default function Canvas({
           <StylePanel
             color={color}
             strokeWidth={strokeWidth}
+            fill={fill}
+            showFill={showFill}
             onColor={changeColor}
             onWidth={changeWidth}
+            onFill={changeFill}
           />
         </div>
       )}

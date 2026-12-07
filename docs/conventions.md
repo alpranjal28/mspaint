@@ -113,6 +113,7 @@ interface Payload {
   shape: RectProps | EllipseProps | LineProps | PencilProps | TextProps;
   color?: string;                // optional: old rows lack it
   strokeWidth?: number;          // optional: old rows lack it
+  fill?: "none" | "solid" | "hatch"; // rect and ellipse only; missing = none
   timestamp: number;
 }
 ```
@@ -123,9 +124,14 @@ version.
 - New fields on `Payload` or a shape must be **optional**, with a defined
   default when missing. For example, `LEGACY_STYLE` is `#FFFFFF` at `1.5` for
   unstyled shapes.
-- Prefer extending an existing shape over adding a new `type`. Arrow is
-  `line` with `arrowEnd: true`, so old clients still draw a line instead of
-  nothing.
+- Prefer extending an existing shape over adding a new `type`:
+  - Arrow is `line` with `arrowEnd: true`, so old clients still draw a line
+    instead of nothing.
+  - Rounded rectangle, diamond and triangle are `rect` with
+    `kind: "rounded" | "diamond" | "triangle"`. They share move, resize and
+    sync code, and old clients draw a plain rectangle.
+- Old rects can have a negative `width` or `height`. Read rect geometry through
+  `normRect()`. New shapes are stored normalized.
 - Never rename or remove a field that is already stored.
 - A move or restyle rewrites the stored row in place (debounced `updateMany`
   by shape id). It must copy **all** style fields, otherwise other viewers lose
@@ -134,7 +140,12 @@ version.
 ### Adding a tool: checklist
 
 1. Add it to the `Tools` enum and the right `*_TOOLS` list in `Canvas.tsx`,
-   with a label, a lucide icon and a **unique** shortcut letter.
+   with a label, a lucide icon and a **unique** shortcut letter. Don't build a
+   module-level map keyed by `Tools` in `Game.ts`: the two files import each
+   other, so the enum is undefined while `Game.ts` loads.
+   - If it is drawn inside a box, make it a new `RectKind`. Then you only add
+     its outline in `traceShape` and its hit-test in `isPointInShape`
+     (`polygonOf` covers polygons).
 2. Add the shape interface (or the optional field) in `draw/http.ts`.
 3. In `Game.ts`, handle it in each of these:
    - mouse down, move and up
