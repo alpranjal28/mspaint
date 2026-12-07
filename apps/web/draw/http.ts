@@ -21,6 +21,8 @@ interface LineProps {
   y: number;
   x2: number;
   y2: number;
+  /** Draw an arrowhead at (x2, y2). Old clients ignore it and draw a plain line. */
+  arrowEnd?: boolean;
 }
 interface PencilProps {
   type: "pencil";
@@ -43,9 +45,20 @@ export interface Payload {
   id: string;
   function: "draw" | "erase" | "move";
   shape: Shapes;
+  /** Stroke (and text) color. Missing on shapes drawn before styling existed. */
   color?: string;
+  /** Stroke width in canvas units. Missing on shapes drawn before styling existed. */
+  strokeWidth?: number;
   timestamp: number;
 }
+
+export interface ShapeStyle {
+  color: string;
+  strokeWidth: number;
+}
+
+// Shapes saved before styling existed render exactly as they used to.
+export const LEGACY_STYLE: ShapeStyle = { color: "#FFFFFF", strokeWidth: 1.5 };
 
 // actions
 export type ActionType = "draw" | "erase" | "move";
@@ -73,7 +86,13 @@ export interface MoveAction {
     y: number;
   };
 }
-export type Action = DrawAction | EraseAction | MoveAction;
+export interface StyleAction {
+  type: "style";
+  payload: Payload;
+  oldStyle: ShapeStyle;
+  newStyle: ShapeStyle;
+}
+export type Action = DrawAction | EraseAction | MoveAction | StyleAction;
 
 
 export default async function getExistingShapes(

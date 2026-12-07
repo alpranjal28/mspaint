@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
+  ArrowUpRight,
   Circle,
   Eraser,
   Hand,
@@ -26,25 +27,51 @@ export enum Tools {
   Eraser = "eraser",
   Hand = "hand",
   Text = "text",
+  Arrow = "arrow",
 }
 
-type ToolDef = { tool: Tools; label: string; icon: LucideIcon };
+type ToolDef = { tool: Tools; label: string; icon: LucideIcon; shortcut: string };
 
 const NAV_TOOLS: ToolDef[] = [
-  { tool: Tools.Hand, label: "Hand", icon: Hand },
-  { tool: Tools.Interact, label: "Select", icon: MousePointer2 },
+  { tool: Tools.Hand, label: "Hand", icon: Hand, shortcut: "H" },
+  { tool: Tools.Interact, label: "Select", icon: MousePointer2, shortcut: "V" },
 ];
 const DRAW_TOOLS: ToolDef[] = [
-  { tool: Tools.Text, label: "Text", icon: Type },
-  { tool: Tools.Line, label: "Line", icon: Minus },
-  { tool: Tools.Pencil, label: "Pencil", icon: Pencil },
+  { tool: Tools.Text, label: "Text", icon: Type, shortcut: "T" },
+  { tool: Tools.Line, label: "Line", icon: Minus, shortcut: "L" },
+  { tool: Tools.Arrow, label: "Arrow", icon: ArrowUpRight, shortcut: "A" },
+  { tool: Tools.Pencil, label: "Pencil", icon: Pencil, shortcut: "P" },
 ];
 const SHAPE_TOOLS: ToolDef[] = [
-  { tool: Tools.Rect, label: "Rectangle", icon: Square },
-  { tool: Tools.Ellipse, label: "Ellipse", icon: Circle },
+  { tool: Tools.Rect, label: "Rectangle", icon: Square, shortcut: "R" },
+  { tool: Tools.Ellipse, label: "Ellipse", icon: Circle, shortcut: "O" },
 ];
 const ERASE_TOOLS: ToolDef[] = [
-  { tool: Tools.Eraser, label: "Eraser", icon: Eraser },
+  { tool: Tools.Eraser, label: "Eraser", icon: Eraser, shortcut: "E" },
+];
+
+const TOOL_BY_KEY = new Map(
+  [...NAV_TOOLS, ...DRAW_TOOLS, ...SHAPE_TOOLS, ...ERASE_TOOLS].map((d) => [
+    d.shortcut.toLowerCase(),
+    d.tool,
+  ])
+);
+
+// Light enough to read on the dark canvas.
+const PALETTE = [
+  { name: "White", value: "#FFFFFF" },
+  { name: "Red", value: "#FF6B6B" },
+  { name: "Orange", value: "#FFA94D" },
+  { name: "Yellow", value: "#FFD43B" },
+  { name: "Green", value: "#51CF66" },
+  { name: "Blue", value: "#4DABF7" },
+  { name: "Violet", value: "#B197FC" },
+  { name: "Gray", value: "#868E96" },
+];
+const WIDTHS = [
+  { name: "Thin", value: 2 },
+  { name: "Medium", value: 4 },
+  { name: "Bold", value: 8 },
 ];
 
 function ToolButton({
@@ -63,8 +90,9 @@ function ToolButton({
     <button
       type="button"
       onClick={() => onSelect(def.tool)}
-      title={def.label}
+      title={`${def.label} (${def.shortcut})`}
       aria-label={def.label}
+      aria-keyshortcuts={def.shortcut}
       aria-pressed={active}
       className={`flex h-10 items-center gap-2 rounded-xl px-2.5 text-sm font-medium transition-colors ${
         active
@@ -105,6 +133,67 @@ function Divider({ vertical = false }: { vertical?: boolean }) {
   return <div className={vertical ? "my-1 h-px w-6 bg-white/15" : "mx-1 h-6 w-px bg-white/15"} />;
 }
 
+function StylePanel({
+  color,
+  strokeWidth,
+  onColor,
+  onWidth,
+}: {
+  color: string;
+  strokeWidth: number;
+  onColor: (c: string) => void;
+  onWidth: (w: number) => void;
+}) {
+  return (
+    <div className={`${PANEL} flex-col`} role="group" aria-label="Stroke style">
+      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+        {PALETTE.map((c) => (
+          <button
+            key={c.value}
+            type="button"
+            onClick={() => onColor(c.value)}
+            title={c.name}
+            aria-label={`${c.name} stroke`}
+            aria-pressed={color === c.value}
+            className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
+              color === c.value ? "bg-white/15" : "hover:bg-white/10"
+            }`}
+          >
+            <span
+              className={`h-5 w-5 rounded-full ${
+                color === c.value ? "ring-2 ring-sun ring-offset-2 ring-offset-slate-panel" : ""
+              }`}
+              style={{ backgroundColor: c.value }}
+            />
+          </button>
+        ))}
+      </div>
+      <Divider vertical />
+      {WIDTHS.map((w) => (
+        <button
+          key={w.value}
+          type="button"
+          onClick={() => onWidth(w.value)}
+          title={w.name}
+          aria-label={`${w.name} stroke`}
+          aria-pressed={strokeWidth === w.value}
+          className={`grid h-8 w-8 place-items-center rounded-lg sm:w-full ${
+            strokeWidth === w.value ? "bg-sun" : "hover:bg-white/10"
+          }`}
+        >
+          <span
+            className="w-5 rounded-full"
+            style={{
+              height: Math.max(2, w.value * 0.75),
+              backgroundColor: strokeWidth === w.value ? "#1B1A1F" : color,
+            }}
+          />
+        </button>
+      ))}
+    </div>
+  );
+}
+
 const PANEL =
   "flex items-center gap-1 rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur";
 
@@ -119,16 +208,46 @@ export default function Canvas({
   const [selectedTool, setSelectedTool] = useState<Tools>(Tools.Hand);
   const [game, setGame] = useState<Game>();
   const [isInteracting, setIsInteracting] = useState(false);
+  const [color, setColor] = useState(PALETTE[0]!.value);
+  const [strokeWidth, setStrokeWidth] = useState(WIDTHS[0]!.value);
 
-  socket.addEventListener("message", (e) => {
-    console.log("Message from server ", e.data);
-  });
-  
+  // Single-key tool shortcuts. Game handles undo/redo/delete/duplicate itself.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      const tool = TOOL_BY_KEY.get(e.key.toLowerCase());
+      if (tool) {
+        e.preventDefault();
+        setSelectedTool(tool);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  const changeColor = (c: string) => {
+    setColor(c);
+    game?.setStyle({ color: c });
+  };
+  const changeWidth = (w: number) => {
+    setStrokeWidth(w);
+    game?.setStyle({ strokeWidth: w });
+  };
+  const showStyle = selectedTool !== Tools.Hand && selectedTool !== Tools.Eraser;
+
   useEffect(() => {
     if (game) {
       game.setTool(selectedTool);
     }
   }, [selectedTool, game]);
+
+  // A new Game starts with default style; give it the panel's current choice.
+  useEffect(() => {
+    game?.setStyle({ color, strokeWidth });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [game]);
 
   useEffect(() => {
     if (canvasRef.current) {
@@ -178,8 +297,22 @@ export default function Canvas({
         </Link>
       </div>
 
+      {/* Stroke color & width */}
+      {showStyle && (
+        <div
+          className={`fixed left-3 top-1/2 z-20 -translate-y-1/2 transition-opacity duration-200 select-none sm:left-6 ${fade}`}
+        >
+          <StylePanel
+            color={color}
+            strokeWidth={strokeWidth}
+            onColor={changeColor}
+            onWidth={changeWidth}
+          />
+        </div>
+      )}
+
       {/* Tools: mobile (top) */}
-      <div className={`fixed left-0 right-0 top-4 z-20 flex justify-center px-16 transition-opacity duration-200 select-none sm:hidden ${fade}`}>
+      <div className={`fixed left-0 right-0 top-4 z-20 flex justify-center pl-16 pr-3 transition-opacity duration-200 select-none sm:hidden ${fade}`}>
         <div className={`${PANEL} scrollbar-hide max-w-full overflow-x-auto`}>
           {DRAW_TOOLS.map((d) => tool(d))}
           <Divider />

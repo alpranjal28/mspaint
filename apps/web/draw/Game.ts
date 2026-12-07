@@ -1,5 +1,11 @@
 import { Tools } from "../components/Canvas";
-import getExistingShapes, { Payload, Shapes, Action } from "./http";
+import getExistingShapes, {
+  Payload,
+  Shapes,
+  Action,
+  ShapeStyle,
+  LEGACY_STYLE,
+} from "./http";
 
 // Extend Window interface to store mouse position
 declare global {
@@ -29,6 +35,11 @@ interface SelectionState {
     maxY: number;
   };
 }
+
+// One accent for everything selection-related (halo, marquee, bounding box,
+// handles). Shapes are never recolored, so their own color stays visible.
+const SELECTION_RGB = "124, 156, 255";
+const selectionColor = (alpha: number) => `rgba(${SELECTION_RGB}, ${alpha})`;
 
 export class Game {
   private canvas: HTMLCanvasElement;
@@ -67,6 +78,8 @@ export class Game {
   private history: Action[] = [];
   private redoStack: Action[] = [];
   private maxHistorySize = 50;
+  /** Style applied to new shapes (and to the selection when it changes). */
+  private style: ShapeStyle = { color: "#FFFFFF", strokeWidth: 2 };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -138,9 +151,14 @@ export class Game {
         }
         break;
       case "move":
-        const idx = this.tempShapes.findIndex((s) => s.id === message.id);
-        if (idx !== -1 && message.shape) {
-          this.tempShapes[idx]!.shape = message.shape;
+        const existing = this.tempShapes.find((s) => s.id === message.id);
+        if (existing && message.shape) {
+          // Mutate in place: the selection holds references to these objects.
+          // Moves also carry style changes (color / strokeWidth).
+          existing.shape = message.shape;
+          if (message.color !== undefined) existing.color = message.color;
+          if (message.strokeWidth !== undefined)
+            existing.strokeWidth = message.strokeWidth;
         }
         break;
       case "un-erase":
@@ -310,7 +328,90 @@ export class Game {
           }
         }
         break;
+      case "style": {
+        const target = this.tempShapes.find((s) => s.id === action.payload.id);
+        if (target) {
+          this.applyStyleTo(target, isUndo ? action.oldStyle : action.newStyle);
+        }
+        break;
+      }
     }
+  }
+
+  // --- Styling ---
+  private styleOf(payload: Payload): ShapeStyle {
+    return {
+      color: payload.color ?? LEGACY_STYLE.color,
+      strokeWidth: payload.strokeWidth ?? LEGACY_STYLE.strokeWidth,
+    };
+  }
+
+  // Persists through the "move" path: the server stores the whole payload.
+  private applyStyleTo(payload: Payload, style: ShapeStyle) {
+    payload.color = style.color;
+    payload.strokeWidth = style.strokeWidth;
+    payload.timestamp = Date.now();
+    payload.function = "move";
+    this.sendShapeMessage(payload);
+  }
+
+  /** Sets the style for new shapes and restyles any selected shapes. */
+  public setStyle(style: Partial<ShapeStyle>): void {
+    this.style = { ...this.style, ...style };
+    for (const shape of this.selection.selectedShapes) {
+      const oldStyle = this.styleOf(shape);
+      const newStyle = { ...oldStyle, ...style };
+      if (
+        oldStyle.color === newStyle.color &&
+        oldStyle.strokeWidth === newStyle.strokeWidth
+      )
+        continue;
+      this.applyStyleTo(shape, newStyle);
+      this.addToHistory({ type: "style", payload: shape, oldStyle, newStyle });
+    }
+    this.render();
+  }
+
+  // --- Selection commands (keyboard shortcuts) ---
+  public clearSelection(): void {
+    this.selection.selectedShape = undefined;
+    this.selection.selectedShapes = [];
+    this.render();
+  }
+
+  public deleteSelected(): void {
+    const selected = [...this.selection.selectedShapes];
+    if (!selected.length) return;
+    this.clearSelection();
+    selected.forEach((shape) => this.eraseShape(shape));
+  }
+
+  public selectAll(): void {
+    if (this.selectedTool !== Tools.Interact) return;
+    this.selection.selectedShapes = [...this.tempShapes];
+    this.selection.selectedShape = this.tempShapes[0];
+    this.render();
+  }
+
+  public duplicateSelected(): void {
+    const selected = this.selection.selectedShapes;
+    if (!selected.length) return;
+    const offset = 20 / this.current.scale;
+    const copies = selected.map((original) => {
+      const copy: Payload = JSON.parse(JSON.stringify(original));
+      copy.id = `${Math.random() * 11}`;
+      const pos = this.getShapePosition(copy);
+      this.updateShapePosition(copy, { x: pos.x + offset, y: pos.y + offset });
+      copy.function = "draw";
+      copy.timestamp = Date.now();
+      this.tempShapes.push(copy);
+      this.sendShapeMessage(copy);
+      this.addToHistory({ type: "draw", payload: copy });
+      return copy;
+    });
+    this.selection.selectedShapes = copies;
+    this.selection.selectedShape = copies[0];
+    this.render();
   }
 
   // broadcast realtime
@@ -1106,6 +1207,8 @@ export class Game {
         this.selection.isResizing = false;
         this.originalPositions.clear();
         this.selection.originalBoundingBox = undefined;
+        // Repaint so the drag box disappears and the selection handles show.
+        this.render();
         break;
 
       default:
@@ -1121,6 +1224,7 @@ export class Game {
               function: "draw",
               shape: shape,
               id,
+              ...this.style,
               timestamp: Date.now(),
             };
 
@@ -1301,12 +1405,14 @@ export class Game {
           ry: Math.abs(lastY - startY) / 2,
         };
       case Tools.Line:
+      case Tools.Arrow:
         return {
           type: "line",
           x: startX,
           y: startY,
           x2: lastX,
           y2: lastY,
+          ...(this.selectedTool === Tools.Arrow && { arrowEnd: true }),
         };
       case Tools.Pencil:
         return {
@@ -1352,6 +1458,15 @@ export class Game {
           this.ctx.moveTo(shape.x, shape.y);
           this.ctx.lineTo(shape.x2, shape.y2);
           this.ctx.stroke();
+          if (shape.arrowEnd) {
+            this.drawArrowHead(
+              shape.x,
+              shape.y,
+              shape.x2,
+              shape.y2,
+              this.styleOf(tempShape).strokeWidth
+            );
+          }
           break;
         case "pencil":
           if (shape.points && shape.points.length > 0) {
@@ -1390,6 +1505,79 @@ export class Game {
     }
   }
 
+  // Two strokes back from the tip; head size grows with stroke width.
+  private drawArrowHead(
+    x1: number,
+    y1: number,
+    x2: number,
+    y2: number,
+    strokeWidth: number
+  ) {
+    const length = Math.hypot(x2 - x1, y2 - y1);
+    if (length === 0) return;
+    const head = Math.min(length * 0.5, Math.max(12, strokeWidth * 4));
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const spread = Math.PI / 7;
+    this.ctx.beginPath();
+    this.ctx.moveTo(
+      x2 - head * Math.cos(angle - spread),
+      y2 - head * Math.sin(angle - spread)
+    );
+    this.ctx.lineTo(x2, y2);
+    this.ctx.lineTo(
+      x2 - head * Math.cos(angle + spread),
+      y2 - head * Math.sin(angle + spread)
+    );
+    this.ctx.stroke();
+  }
+
+  /** The drag-to-select rectangle in world coordinates, while one is active. */
+  private getMarqueeRect() {
+    if (
+      this.selectedTool !== Tools.Interact ||
+      !this.selection.active ||
+      !this.selection.isMultiSelect
+    )
+      return null;
+    const rect = this.canvas.getBoundingClientRect();
+    const mouseX = ((window.mouseX || 0) - rect.left - this.current.x) / this.current.scale;
+    const mouseY = ((window.mouseY || 0) - rect.top - this.current.y) / this.current.scale;
+    const x = Math.min(this.selection.startX, mouseX);
+    const y = Math.min(this.selection.startY, mouseY);
+    return {
+      x,
+      y,
+      width: Math.abs(mouseX - this.selection.startX),
+      height: Math.abs(mouseY - this.selection.startY),
+    };
+  }
+
+  /** Soft outline drawn *behind* a shape so it reads as selected but keeps its color. */
+  private drawSelectionHalo(payload: Payload) {
+    const pad = 4 / this.current.scale;
+    this.ctx.save();
+    this.ctx.globalAlpha = 1;
+    if (payload.shape.type === "text") {
+      this.ctx.font = "20px sans-serif"; // same font drawShape measures with
+      const b = this.getShapeBoundingBox(payload);
+      if (b) {
+        this.ctx.fillStyle = selectionColor(0.22);
+        this.ctx.fillRect(
+          b.minX - pad,
+          b.minY - pad,
+          b.maxX - b.minX + 2 * pad,
+          b.maxY - b.minY + 2 * pad
+        );
+      }
+    } else {
+      this.ctx.strokeStyle = selectionColor(0.4);
+      this.ctx.lineWidth =
+        this.styleOf(payload).strokeWidth + 8 / this.current.scale;
+      this.drawShape(payload);
+    }
+    this.ctx.restore();
+  }
+
   private render() {
     const { width, height } = this.canvas;
 
@@ -1398,80 +1586,44 @@ export class Game {
 
     this.ctx.translate(this.current.x, this.current.y);
     this.ctx.scale(this.current.scale, this.current.scale);
+    this.ctx.lineCap = "round";
+    this.ctx.lineJoin = "round";
 
     // Draw existing shapes
     // console.log("tempshapes", this.tempShapes);
 
-    // Track shapes that will be drawn by the selection box logic
-    const shapesInSelectionBox = new Set<string>();
-
-    // If in multi-select mode, identify shapes in the selection box
-    if (
-      this.selectedTool === Tools.Interact &&
-      this.selection.active &&
-      this.selection.isMultiSelect
-    ) {
-      const rect = this.canvas.getBoundingClientRect(); // cursor drawn bounding box
-      console.log("bounding client rect", rect);
-      const mouseX = (window.mouseX || 0) - rect.left;
-      const mouseY = (window.mouseY || 0) - rect.top;
-      const mousePos = {
-        x: (mouseX - this.current.x) / this.current.scale,
-        y: (mouseY - this.current.y) / this.current.scale,
-      };
-
-      const startX = Math.min(this.selection.startX, mousePos.x);
-      const startY = Math.min(this.selection.startY, mousePos.y);
-      const width = Math.abs(mousePos.x - this.selection.startX);
-      const height = Math.abs(mousePos.y - this.selection.startY);
-
-      this.tempShapes.forEach((shape) => {
-        if (
-          this.isShapeInSelectionBox(
-            shape,
-            startX,
-            startY,
-            startX + width,
-            startY + height
-          )
-        ) {
-          shapesInSelectionBox.add(shape.id);
-        }
-      });
-    }
+    // Shapes to highlight: those inside the drag box while dragging,
+    // otherwise the current selection.
+    const marquee = this.getMarqueeRect();
+    const highlighted = new Set<string>(
+      marquee
+        ? this.tempShapes
+            .filter((shape) =>
+              this.isShapeInSelectionBox(
+                shape,
+                marquee.x,
+                marquee.y,
+                marquee.x + marquee.width,
+                marquee.y + marquee.height
+              )
+            )
+            .map((shape) => shape.id)
+        : this.selection.selectedShapes.map((shape) => shape.id)
+    );
 
     this.tempShapes.forEach((tempShape) => {
-      // Skip if this shape will be drawn by the selection box logic
-      if (shapesInSelectionBox.has(tempShape.id)) return;
-
-      this.ctx.lineWidth = 1.5;
-      const isSelected =
-        tempShape.shape === this.selection.selectedShape?.shape ||
-        this.selection.selectedShapes.some((s) => s.id === tempShape.id);
+      const style = this.styleOf(tempShape);
       const isMarkedForErasure = this.eraserState.shapesToErase.has(
         tempShape.id
       );
-
-      // Set color based on state: gray for marked for erasure, blue for selected, white for normal
-      if (isMarkedForErasure) {
-        this.ctx.strokeStyle = "gray";
-        this.ctx.globalAlpha = 0.5;
-      } else {
-        this.ctx.strokeStyle = isSelected ? "blue" : "white";
-        this.ctx.globalAlpha = 1;
+      if (highlighted.has(tempShape.id) && !isMarkedForErasure) {
+        this.drawSelectionHalo(tempShape);
       }
-
-      // For text, set the fill style based on selection and erasure state
-      if (tempShape.shape?.type === "text") {
-        if (isMarkedForErasure) {
-          this.ctx.fillStyle = "gray";
-        } else {
-          const isTextSelected =
-            tempShape.shape === this.selection.selectedShape?.shape ||
-            this.selection.selectedShapes.some((s) => s.id === tempShape.id);
-          this.ctx.fillStyle = isTextSelected ? "blue" : "white";
-        }
-      }
+      this.ctx.lineWidth = style.strokeWidth;
+      const color = isMarkedForErasure ? "gray" : style.color;
+      this.ctx.strokeStyle = color;
+      this.ctx.fillStyle = color;
+      this.ctx.globalAlpha = isMarkedForErasure ? 0.5 : 1;
 
       this.drawShape(tempShape);
       this.ctx.globalAlpha = 1; // Reset alpha
@@ -1479,55 +1631,18 @@ export class Game {
 
     // Draw current shape
     if (this.drawing.active) {
-      this.ctx.strokeStyle = "white";
       const shape = this.createShape();
-
       if (shape) {
-        switch (shape.type) {
-          case "rect":
-            this.ctx.strokeRect(shape.x, shape.y, shape.width, shape.height);
-            break;
-          case "ellipse":
-            this.ctx.beginPath();
-            this.ctx.ellipse(
-              shape.x,
-              shape.y,
-              shape.rx,
-              shape.ry,
-              0,
-              0,
-              Math.PI * 2
-            );
-            this.ctx.stroke();
-            break;
-          case "line":
-            this.ctx.beginPath();
-            this.ctx.moveTo(shape.x, shape.y);
-            this.ctx.lineTo(shape.x2, shape.y2);
-            this.ctx.stroke();
-            break;
-          case "pencil":
-            if (shape.points && shape.points.length > 0) {
-              this.ctx.beginPath();
-              this.ctx.moveTo(shape.points[0]!.x, shape.points[0]!.y);
-              shape.points.forEach((point) => {
-                this.ctx.lineTo(point.x, point.y);
-              });
-              this.ctx.stroke();
-            }
-            break;
-          case "text":
-            this.ctx.fillStyle = "white";
-            this.ctx.font = `${shape.fontSize}px sans-serif`;
-            this.ctx.textBaseline = "top";
-            this.ctx.textAlign = "left"; 
-            // Handle multiline text
-            const text = shape.text || "";
-            const lines = text.split("\n");
-            lines.forEach((line, index) => {
-              this.ctx.fillText(line, shape.x, shape.y + index * 24); // 24px line height
-            });
-        }
+        this.ctx.strokeStyle = this.style.color;
+        this.ctx.fillStyle = this.style.color;
+        this.ctx.lineWidth = this.style.strokeWidth;
+        this.drawShape({
+          function: "draw",
+          id: "preview",
+          shape,
+          ...this.style,
+          timestamp: 0,
+        });
       }
     }
 
@@ -1539,7 +1654,7 @@ export class Game {
       const lines = text.split("\n");
       const lineHeight = 24; // 24px line height
 
-      this.ctx.fillStyle = "white";
+      this.ctx.fillStyle = this.style.color;
       this.ctx.font = "20px sans-serif";
       this.ctx.textBaseline = "top";
       this.ctx.textAlign = "left";
@@ -1562,77 +1677,52 @@ export class Game {
       requestAnimationFrame(this.animate);
     }
 
-    // Draw selection box if in multi-select mode
-    if (
-      this.selectedTool === Tools.Interact &&
-      this.selection.active &&
-      this.selection.isMultiSelect
-    ) {
-      // Get current mouse position for drawing the selection box
-      const rect = this.canvas.getBoundingClientRect();
-      const mouseX = (window.mouseX || 0) - rect.left;
-      const mouseY = (window.mouseY || 0) - rect.top;
-      const mousePos = {
-        x: (mouseX - this.current.x) / this.current.scale,
-        y: (mouseY - this.current.y) / this.current.scale,
-      };
-
-      // Calculate selection box coordinates
-      const startX = Math.min(this.selection.startX, mousePos.x);
-      const startY = Math.min(this.selection.startY, mousePos.y);
-      const width = Math.abs(mousePos.x - this.selection.startX);
-      const height = Math.abs(mousePos.y - this.selection.startY);
-
-      // Temporarily change stroke style of elements inside the selection box to blue
-      this.tempShapes.forEach((tempShape) => {
-        if (tempShape.function === "draw" || tempShape.function === "move") {
-          if (
-            this.isShapeInSelectionBox(
-              tempShape,
-              startX,
-              startY,
-              startX + width,
-              startY + height
-            )
-          ) {
-            // Set the stroke style to blue for elements inside the selection box
-            this.ctx.strokeStyle = "blue";
-
-            // Also set text color to blue if it's a text element
-            if (tempShape.shape?.type === "text") {
-              this.ctx.fillStyle = "blue";
-            }
-
-            this.drawShape(tempShape);
-          }
-        }
-      });
-
-      // Draw dashed selection box
-      this.ctx.setLineDash([5, 5]);
-      this.ctx.strokeStyle = "white";
-      this.ctx.lineWidth = 1;
-      this.ctx.strokeRect(startX, startY, width, height);
-      this.ctx.setLineDash([]);
+    // Drag-to-select box: faint tint with a crisp edge.
+    if (marquee) {
+      this.ctx.fillStyle = selectionColor(0.08);
+      this.ctx.fillRect(marquee.x, marquee.y, marquee.width, marquee.height);
+      this.ctx.strokeStyle = selectionColor(0.9);
+      this.ctx.lineWidth = 1 / this.current.scale;
+      this.ctx.strokeRect(marquee.x, marquee.y, marquee.width, marquee.height);
     }
     this.shapeBoundingBox();
   }
 
   // --- Keyboard Events ---
+  // Tool keys (V, R, ...) live in the React toolbar, which owns the active tool.
   private onKeyDown = (e: KeyboardEvent) => {
-    // Ctrl+Z for undo
-    if (e.ctrlKey && e.key === "z") {
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === "INPUT" ||
+        target.tagName === "TEXTAREA" ||
+        target.isContentEditable)
+    )
+      return;
+
+    const mod = e.ctrlKey || e.metaKey;
+    const key = e.key.toLowerCase();
+
+    if (mod && key === "z" && !e.shiftKey) {
       e.preventDefault();
       this.undo();
-    }
-
-    // Ctrl+Y or Ctrl+Shift+Z for redo
-    if (
-      (e.ctrlKey && e.key === "y") ||
-      (e.ctrlKey && e.shiftKey && e.key === "z")
-    ) {
+    } else if (mod && (key === "y" || (key === "z" && e.shiftKey))) {
       e.preventDefault();
       this.redo();
+    } else if (mod && key === "a") {
+      if (this.selectedTool !== Tools.Interact) return;
+      e.preventDefault();
+      this.selectAll();
+    } else if (mod && key === "d") {
+      if (!this.selection.selectedShapes.length) return; // keep browser's Ctrl+D
+      e.preventDefault();
+      this.duplicateSelected();
+    } else if (!mod && (e.key === "Delete" || e.key === "Backspace")) {
+      if (!this.selection.selectedShapes.length) return;
+      e.preventDefault();
+      this.deleteSelected();
+    } else if (e.key === "Escape") {
+      this.clearSelection();
     }
   };
 
@@ -1724,6 +1814,7 @@ export class Game {
         function: "draw",
         shape,
         id,
+        ...this.style,
         timestamp: Date.now(),
       };
 
@@ -2097,7 +2188,7 @@ export class Game {
     const width = overallBBox.maxX - overallBBox.minX + 2 * margin;
     const height = overallBBox.maxY - overallBBox.minY + 2 * margin;
 
-    this.ctx.strokeStyle = "rgba(0, 150, 255, 0.8)";
+    this.ctx.strokeStyle = selectionColor(0.9);
     this.ctx.lineWidth = 1 / this.current.scale;
     this.ctx.setLineDash([4 / this.current.scale, 2 / this.current.scale]);
     this.ctx.strokeRect(x, y, width, height);
@@ -2113,7 +2204,7 @@ export class Game {
       const handleSize = 10 / this.current.scale;
 
       this.ctx.fillStyle = "white";
-      this.ctx.strokeStyle = "rgba(0, 150, 255, 0.8)";
+      this.ctx.strokeStyle = selectionColor(0.9);
       this.ctx.lineWidth = 1 / this.current.scale;
 
       // Start point handle
@@ -2142,7 +2233,7 @@ export class Game {
       };
 
       this.ctx.fillStyle = "white";
-      this.ctx.strokeStyle = "rgba(0, 150, 255, 0.8)";
+      this.ctx.strokeStyle = selectionColor(0.9);
       this.ctx.lineWidth = 1 / this.current.scale;
 
       for (const key in handles) {
