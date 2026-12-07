@@ -15,7 +15,7 @@ const MESSAGES = [
   "laying out the palette",
 ];
 
-type Phase = "connecting" | "open" | "failed";
+type Phase = "connecting" | "open" | "failed" | "denied";
 
 export default function LoadingCanvas({ roomId }: { roomId: number }) {
   const gate = useRequireAuth();
@@ -42,15 +42,33 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
 
       ws = new WebSocket(`${WS_BACKEND_URL}?token=${encodeURIComponent(token)}`);
       let opened = false;
+      let denied = false;
       ws.onopen = () => {
         opened = true;
         ws!.send(JSON.stringify({ type: "subscribe", roomId }));
-        setSocket(ws);
-        setPhase("open");
+      };
+      // Only show the canvas once the server has accepted us into the room.
+      // (Game replaces this handler once the canvas mounts.)
+      ws.onmessage = (e) => {
+        let data: { type?: string; roomId?: unknown };
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          return;
+        }
+        if (Number(data.roomId) !== roomId) return;
+        if (data.type === "subscribed") {
+          setSocket(ws);
+          setPhase("open");
+        } else if (data.type === "subscribe-error") {
+          denied = true;
+          setPhase("denied");
+          ws!.close();
+        }
       };
       ws.onerror = (e) => console.log("Websocket error:", e);
       ws.onclose = () => {
-        if (cancelled) return;
+        if (cancelled || denied) return;
         setSocket(null);
         setPhase("failed");
         if (!opened) console.log("WS closed before opening for room", roomId);
@@ -67,7 +85,20 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
 
   return (
     <div className="bg-dots-dark grid h-screen place-items-center px-6 text-white">
-      {phase === "failed" ? (
+      {phase === "denied" ? (
+        <div className="max-w-sm text-center">
+          <p className="font-display text-5xl">Not your room (yet).</p>
+          <p className="mt-3 text-white/60">
+            You haven’t joined this room. Ask its owner for the share code, then use
+            “Join with code” on your rooms page.
+          </p>
+          <div className="mt-8 flex justify-center">
+            <a href="/room" className="btn border-white bg-sun text-ink hover:bg-white">
+              Back to rooms
+            </a>
+          </div>
+        </div>
+      ) : phase === "failed" ? (
         <div className="max-w-sm text-center">
           <p className="font-display text-5xl">Lost the line.</p>
           <p className="mt-3 text-white/60">

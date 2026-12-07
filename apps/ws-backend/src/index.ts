@@ -31,6 +31,18 @@ function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
   });
 }
 
+// Same rule as the HTTP API's GET /room/:roomId: owner or joined participant.
+async function canAccessRoom(userId: string, roomId: number) {
+  const room = await prismaClient.room.findFirst({
+    where: {
+      id: roomId,
+      OR: [{ adminId: userId }, { participants: { some: { userId } } }],
+    },
+    select: { id: true },
+  });
+  return room !== null;
+}
+
 function announceLeave(ws: WebSocket, roomId: number) {
   const user = userMap.get(ws);
   if (user) relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });
@@ -80,28 +92,46 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     })
     .catch((e) => console.log("username lookup failed", e));
 
-  ws.on("message", async (message) => {
-    const parsedData = JSON.parse(message as unknown as string);
+  const handleMessage = async (message: WebSocket.RawData) => {
+    let parsedData: any;
+    try {
+      parsedData = JSON.parse(message.toString());
+    } catch {
+      return; // not JSON: ignore
+    }
+    if (!parsedData || typeof parsedData !== "object") return;
 
     // --- Room subscription management ---
     if (parsedData.type === "subscribe") {
       const roomId = Number(parsedData.roomId);
+      // Joining a live session needs the same access as reading the room.
+      if (!Number.isInteger(roomId) || !(await canAccessRoom(userId, roomId))) {
+        ws.send(
+          JSON.stringify({
+            type: "subscribe-error",
+            roomId: parsedData.roomId,
+            message: "You don't have access to this room",
+          })
+        );
+        console.log("User", userId, "denied subscribe to room", roomId);
+        return;
+      }
       if (!roomMap.has(roomId)) roomMap.set(roomId, new Set());
       // Avoid duplicate subscriptions
-      if (!userMap.get(ws)!.rooms.has(roomId)) {
+      if (!connection.rooms.has(roomId)) {
         roomMap.get(roomId)!.add(ws);
-        userMap.get(ws)!.rooms.add(roomId);
+        connection.rooms.add(roomId);
       }
+      ws.send(JSON.stringify({ type: "subscribed", roomId }));
       console.log("User", userId, "subscribed to room", roomId);
-      console.log("roomMap:", roomMap);
-      console.log("userMap:", userMap);
       return;
     }
     if (parsedData.type === "unsubscribe") {
       const roomId = Number(parsedData.roomId);
+      if (!connection.rooms.has(roomId)) return;
       announceLeave(ws, roomId);
       roomMap.get(roomId)?.delete(ws);
-      userMap.get(ws)!.rooms.delete(roomId);
+      connection.rooms.delete(roomId);
       console.log("User", userId, "unsubscribed from room", roomId);
       return;
     }
@@ -129,7 +159,11 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     // --- Drawing/chat message handling ---
     if (parsedData.type === "chat") {
       const roomId = Number(parsedData.roomId);
+      // Writes (draw/move/erase/un-erase) only into rooms this connection
+      // was allowed to subscribe to.
+      if (!connection.rooms.has(roomId)) return;
       const messageContent = parsedData.message;
+      if (typeof messageContent !== "string") return;
       let shapeId, action;
       try {
         const msgObj =
@@ -268,6 +302,16 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
           );
         }
       });
+    }
+  };
+
+  ws.on("message", async (message) => {
+    // One bad frame or failed DB write must never take the server down for
+    // everyone (an async throw here is an unhandled rejection = process exit).
+    try {
+      await handleMessage(message);
+    } catch (error) {
+      console.error("ws message error from user", userId, error);
     }
   });
 

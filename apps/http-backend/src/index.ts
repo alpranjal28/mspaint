@@ -364,7 +364,10 @@ app.get("/rooms", middleware, async (req, res) => {
 app.get("/room/:roomId", middleware, async (req, res) => {
   try {
     const roomId = Number(req.params.roomId);
-    // Add before getting messages in /room/:roomId
+    if (!Number.isInteger(roomId)) {
+      res.status(400).json({ message: "Invalid room ID" });
+      return;
+    }
     const userId = req.user.userId;
 
     // Check if user has access to room
@@ -377,11 +380,6 @@ app.get("/room/:roomId", middleware, async (req, res) => {
 
     if (!hasAccess) {
       res.status(403).json({ message: "Access denied" });
-      return;
-    }
-
-    if (isNaN(Number(roomId))) {
-      res.status(400).json({ message: "Invalid room ID" });
       return;
     }
 
@@ -505,15 +503,23 @@ app.post("/room/:roomId/leave", middleware, async (req, res) => {
 app.get("/chats/:slug", middleware, async (req, res) => {
   try {
     const slug = req.params.slug;
+    const userId = req.user.userId;
 
-    // get roomId by slug
-    const roomId = await prismaClient.room.findFirst({
+    // Members only, and never the share code: room names are guessable and
+    // the share code is what lets someone join.
+    const room = await prismaClient.room.findFirst({
       where: {
-        slug: slug,
+        slug,
+        OR: [{ adminId: userId }, { participants: { some: { userId } } }],
       },
+      select: { id: true, slug: true },
     });
+    if (!room) {
+      res.status(404).json({ message: "Room not found" });
+      return;
+    }
 
-    res.json({ roomId });
+    res.json({ roomId: room });
   } catch (error) {
     console.error("Get room by slug error:", error);
     res.status(500).json({ message: "Failed to fetch room by slug" });
