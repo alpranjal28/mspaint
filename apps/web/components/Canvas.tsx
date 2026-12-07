@@ -1,4 +1,20 @@
 import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  Circle,
+  Eraser,
+  Hand,
+  LocateFixed,
+  Minus,
+  MousePointer2,
+  Pencil,
+  Redo2,
+  Square,
+  Type,
+  Undo2,
+  type LucideIcon,
+} from "lucide-react";
 import { Game } from "../draw/Game";
 
 export enum Tools {
@@ -12,33 +28,85 @@ export enum Tools {
   Text = "text",
 }
 
-function MenuOption({
-  children,
-  onClick,
-  isActive = false,
+type ToolDef = { tool: Tools; label: string; icon: LucideIcon };
+
+const NAV_TOOLS: ToolDef[] = [
+  { tool: Tools.Hand, label: "Hand", icon: Hand },
+  { tool: Tools.Interact, label: "Select", icon: MousePointer2 },
+];
+const DRAW_TOOLS: ToolDef[] = [
+  { tool: Tools.Text, label: "Text", icon: Type },
+  { tool: Tools.Line, label: "Line", icon: Minus },
+  { tool: Tools.Pencil, label: "Pencil", icon: Pencil },
+];
+const SHAPE_TOOLS: ToolDef[] = [
+  { tool: Tools.Rect, label: "Rectangle", icon: Square },
+  { tool: Tools.Ellipse, label: "Ellipse", icon: Circle },
+];
+const ERASE_TOOLS: ToolDef[] = [
+  { tool: Tools.Eraser, label: "Eraser", icon: Eraser },
+];
+
+function ToolButton({
+  def,
+  active,
+  onSelect,
+  showLabel = false,
 }: {
-  children: React.ReactNode;
-  onClick: () => void;
-  isActive?: boolean;
+  def: ToolDef;
+  active: boolean;
+  onSelect: (t: Tools) => void;
+  showLabel?: boolean;
 }) {
+  const Icon = def.icon;
   return (
-    <div
-      className={`px-4 py-2 rounded-lg cursor-pointer transition-all duration-200 text-sm font-medium
-        ${
-          isActive
-            ? "bg-blue-600 text-white shadow-lg shadow-blue-500/25"
-            : "text-gray-300 hover:bg-gray-700/50 hover:text-white"
-        }`}
-      onClick={onClick}
+    <button
+      type="button"
+      onClick={() => onSelect(def.tool)}
+      title={def.label}
+      aria-label={def.label}
+      aria-pressed={active}
+      className={`flex h-10 items-center gap-2 rounded-xl px-2.5 text-sm font-medium transition-colors ${
+        active
+          ? "bg-sun text-ink"
+          : "text-white/70 hover:bg-white/10 hover:text-white"
+      }`}
     >
-      {children}
-    </div>
+      <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      {showLabel && <span className="hidden xl:inline">{def.label}</span>}
+    </button>
   );
 }
 
-function Divider() {
-  return <div className="w-px h-8 bg-gray-700/50" />;
+function ActionButton({
+  onClick,
+  label,
+  icon: Icon,
+}: {
+  onClick: () => void;
+  label: string;
+  icon: LucideIcon;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className="flex h-10 items-center gap-2 rounded-xl px-3 text-sm font-medium text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+    >
+      <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      <span className="hidden md:inline">{label}</span>
+    </button>
+  );
 }
+
+function Divider({ vertical = false }: { vertical?: boolean }) {
+  return <div className={vertical ? "my-1 h-px w-6 bg-white/15" : "mx-1 h-6 w-px bg-white/15"} />;
+}
+
+const PANEL =
+  "flex items-center gap-1 rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur";
 
 export default function Canvas({
   roomId,
@@ -77,193 +145,87 @@ export default function Canvas({
     }
   }, [canvasRef.current, roomId, socket]);
 
+  const fade = isInteracting ? "pointer-events-none opacity-40" : "opacity-100";
+  const tool = (def: ToolDef, showLabel = false) => (
+    <ToolButton
+      key={def.tool}
+      def={def}
+      active={selectedTool === def.tool}
+      onSelect={setSelectedTool}
+      showLabel={showLabel}
+    />
+  );
+
   return (
-    <main className="relative flex min-h-screen bg-gradient-to-b from-gray-900 to-gray-800">
+    <main className="bg-dots-dark relative flex min-h-screen">
       <canvas
         height={window.innerHeight}
         ref={canvasRef}
         width={window.innerWidth}
-        className="backdrop-blur-sm touch-none w-full h-full"
+        className="touch-none w-full h-full"
         style={{ touchAction: "none" }}
       />
 
-      {/* tool selection mobile */}
-      <div
-        className={`flex-shrink sm:hidden md:hidden fixed top-0 left-0 right-0 justify-center items-center mt-6 z-20
-          ${isInteracting ? "pointer-events-none opacity-50" : "opacity-100"}
-          transition-opacity duration-200 select-none`}
-      >
-        <div
-          className="flex sm:hidden md:hidden justify-center items-center gap-2 p-2 bg-gray-800/80 backdrop-blur-sm 
-          shadow-2xl rounded-xl border border-gray-700/50 overflow-x-auto max-w-full scrollbar-hide md:gap-2 md:p-2"
-          style={{ WebkitOverflowScrolling: "touch" }}
+      {/* Back to rooms */}
+      <div className={`fixed left-4 top-4 z-30 transition-opacity duration-200 sm:left-6 sm:top-6 ${fade}`}>
+        <Link
+          href="/room"
+          className={`${PANEL} px-3 py-2 text-sm font-medium text-white/80 hover:text-white`}
+          title="Back to rooms"
         >
-          <MenuOption
-            isActive={selectedTool === Tools.Text}
-            onClick={() => setSelectedTool(Tools.Text)}
-          >
-            <span className="text-xl md:text-base">𝐀</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Line}
-            onClick={() => setSelectedTool(Tools.Line)}
-          >
-            <span className="text-xl md:text-base">➖</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Pencil}
-            onClick={() => setSelectedTool(Tools.Pencil)}
-          >
-            <span className="text-xl md:text-base">✏️</span>
-          </MenuOption>
+          <ArrowLeft className="h-4 w-4" />
+          <span className="hidden md:inline">Rooms</span>
+        </Link>
+      </div>
+
+      {/* Tools: mobile (top) */}
+      <div className={`fixed left-0 right-0 top-4 z-20 flex justify-center px-16 transition-opacity duration-200 select-none sm:hidden ${fade}`}>
+        <div className={`${PANEL} scrollbar-hide max-w-full overflow-x-auto`}>
+          {DRAW_TOOLS.map((d) => tool(d))}
           <Divider />
-          <MenuOption
-            isActive={selectedTool === Tools.Rect}
-            onClick={() => setSelectedTool(Tools.Rect)}
-          >
-            <span className="text-xl md:text-base">⬜</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Ellipse}
-            onClick={() => setSelectedTool(Tools.Ellipse)}
-          >
-            <span className="text-xl md:text-base">⭕</span>
-          </MenuOption>
+          {SHAPE_TOOLS.map((d) => tool(d))}
         </div>
       </div>
 
-      <div
-        className={`flex sm:hidden fixed top-0 bottom-0 right-0 justify-center items-center mr-3 z-20
-          ${isInteracting ? "pointer-events-none opacity-50" : "opacity-100"}
-          transition-opacity duration-200 select-none`}
-      >
-        <div
-          className="sm:hidden flex-col justify-center items-center gap-2 p-2 bg-gray-800/80 backdrop-blur-sm 
-          shadow-2xl rounded-xl border border-gray-700/50 overflow-x-auto max-w-full scrollbar-hide md:gap-2 md:p-2"
-          style={{ WebkitOverflowScrolling: "touch" }}
-        >
-          <MenuOption
-            isActive={selectedTool === Tools.Hand}
-            onClick={() => setSelectedTool(Tools.Hand)}
-          >
-            <span className="text-xl md:text-base">✋</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Interact}
-            onClick={() => setSelectedTool(Tools.Interact)}
-          >
-            <span className="text-xl md:text-base">👆🏻</span>
-          </MenuOption>
+      {/* Navigation tools: mobile (right edge) */}
+      <div className={`fixed bottom-0 right-3 top-0 z-20 flex items-center transition-opacity duration-200 select-none sm:hidden ${fade}`}>
+        <div className={`${PANEL} flex-col`}>{NAV_TOOLS.map((d) => tool(d))}</div>
+      </div>
+
+      {/* Tools: desktop */}
+      <div className={`fixed left-0 right-0 top-6 z-20 hidden justify-center transition-opacity duration-200 select-none sm:flex ${fade}`}>
+        <div className={`${PANEL} scrollbar-hide max-w-[calc(100%-10rem)] overflow-x-auto`}>
+          {NAV_TOOLS.map((d) => tool(d, true))}
+          <Divider />
+          {DRAW_TOOLS.map((d) => tool(d, true))}
+          <Divider />
+          {SHAPE_TOOLS.map((d) => tool(d, true))}
+          <Divider />
+          {ERASE_TOOLS.map((d) => tool(d, true))}
         </div>
       </div>
 
-      {/* Tool Selection Desktop*/}
+      {/* Quick actions */}
       <div
-        className={`hidden fixed sm:flex justify-center items-center top-0 left-0 right-0 mt-6 z-20
-          ${isInteracting ? "pointer-events-none opacity-50" : "opacity-100"}
-          transition-opacity duration-200 select-none`}
+        className={`fixed bottom-4 left-1/2 z-20 -translate-x-1/2 transition-opacity duration-200 select-none md:bottom-6 md:left-auto md:right-6 md:translate-x-0 ${fade}`}
       >
-        <div
-          className="flex justify-center items-center gap-2 p-2 bg-gray-800/80 backdrop-blur-sm 
-          shadow-2xl rounded-xl border border-gray-700/50 overflow-x-auto max-w-full scrollbar-hide md:gap-2 md:p-2"
-          style={{ WebkitOverflowScrolling: "touch" }}
-        >
-          <MenuOption
-            isActive={selectedTool === Tools.Hand}
-            onClick={() => setSelectedTool(Tools.Hand)}
-          >
-            <span className="text-xl md:text-base">✋</span>
-            <span className="hidden lg:inline ml-1">Hand</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Interact}
-            onClick={() => setSelectedTool(Tools.Interact)}
-          >
-            <span className="text-xl md:text-base">👆🏻</span>
-            <span className="hidden lg:inline ml-1">Select</span>
-          </MenuOption>
+        <div className={PANEL}>
+          <ActionButton onClick={() => game?.undo()} label="Undo" icon={Undo2} />
+          <ActionButton onClick={() => game?.redo()} label="Redo" icon={Redo2} />
           <Divider />
-          <MenuOption
-            isActive={selectedTool === Tools.Text}
-            onClick={() => setSelectedTool(Tools.Text)}
-          >
-            <span className="text-xl md:text-base">𝐀</span>
-            <span className="hidden lg:inline ml-1">Text</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Line}
-            onClick={() => setSelectedTool(Tools.Line)}
-          >
-            <span className="text-xl md:text-base">➖</span>
-            <span className="hidden lg:inline ml-1">Line</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Pencil}
-            onClick={() => setSelectedTool(Tools.Pencil)}
-          >
-            <span className="text-xl md:text-base">✏️</span>
-            <span className="hidden lg:inline ml-1">Pencil</span>
-          </MenuOption>
+          <ActionButton onClick={() => game?.recenterCanvas()} label="Re-center" icon={LocateFixed} />
           <Divider />
-          <MenuOption
-            isActive={selectedTool === Tools.Rect}
-            onClick={() => setSelectedTool(Tools.Rect)}
-          >
-            <span className="text-xl md:text-base">⬜</span>
-            <span className="hidden lg:inline ml-1">Rectangle</span>
-          </MenuOption>
-          <MenuOption
-            isActive={selectedTool === Tools.Ellipse}
-            onClick={() => setSelectedTool(Tools.Ellipse)}
-          >
-            <span className="text-xl md:text-base">⭕</span>
-            <span className="hidden lg:inline ml-1">Ellipse</span>
-          </MenuOption>
-          <Divider />
-          <MenuOption
-            isActive={selectedTool === Tools.Eraser}
-            onClick={() => setSelectedTool(Tools.Eraser)}
-          >
-            <span className="text-xl md:text-base">🧹</span>
-            <span className="hidden lg:inline ml-1">Eraser</span>
-          </MenuOption>
-        </div>
-      </div>
-
-      {/* Quick Actions */}
-      <div
-        className={`fixed bottom-0 left-0 right-0 flex justify-center items-center gap-4 p-2 pb-4 md:pb-2 z-20
-          rounded-none md:rounded-xl bg-gray-800/80 backdrop-blur-sm shadow-2xl border-t border-gray-700/50 md:border md:bottom-0 md:right-0 md:left-auto md:m-6
-          ${isInteracting ? "pointer-events-none opacity-50" : "opacity-100"}
-          transition-opacity duration-200 select-none`}
-      >
-        <MenuOption onClick={() => game?.undo()}>
-          <span className="text-2xl md:text-base">↩️</span>
-          <span className="hidden md:inline ml-1">Undo</span>
-        </MenuOption>
-        <MenuOption onClick={() => game?.recenterCanvas()}>
-          <span className="text-2xl md:text-base">🧭</span>
-          <span className="hidden md:inline ml-1">Re-center</span>
-        </MenuOption>
-        <MenuOption onClick={() => game?.redo()}>
-          <span className="text-2xl md:text-base">↪️</span>
-          <span className="hidden md:inline ml-1">Redo</span>
-        </MenuOption>
-        <MenuOption onClick={() => {}}>
-          <span className="text-2xl md:text-base">
-            {socket.onmessage ? "W" : "L"}
+          <span className="flex items-center gap-2 px-3 text-xs font-medium text-white/60" title="Live connection">
+            <span className={`h-2 w-2 rounded-full ${socket.readyState === WebSocket.OPEN ? "bg-mint" : "bg-vermilion"}`} />
+            <span className="hidden md:inline">Live</span>
           </span>
-          <span className="hidden md:inline ml-1">Clear</span>
-        </MenuOption>
+        </div>
       </div>
+
       {/* Hide scrollbars for tool bar on mobile */}
       <style>{`
         .scrollbar-hide::-webkit-scrollbar { display: none; }
         .scrollbar-hide { -ms-overflow-style: none; scrollbar-width: none; }
-        @media (max-width: 768px) {
-          .rounded-xl { border-radius: 1rem !important; }
-          .rounded-none { border-radius: 0 !important; }
-        }
       `}</style>
     </main>
   );

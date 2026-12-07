@@ -3,9 +3,48 @@
 import type { Config } from "tailwindcss";
 import sharedConfig from "@repo/tailwind-config";
 
-const config: Pick<Config, "content" | "presets"> = {
-  content: ["./app/**/*.tsx","./components/**/*.tsx"],
+const config: Pick<Config, "content" | "presets" | "theme"> = {
+  content: [
+    "./app/**/*.tsx",
+    "./components/**/*.tsx",
+    "./src/**/*.{ts,tsx}",
+  ],
   presets: [sharedConfig],
+  theme: {
+    extend: {
+      colors: {
+        // Sketchbook palette: warm paper, soft-black ink, and a few paint pots.
+        paper: { DEFAULT: "#F5F0E6", deep: "#ECE4D4", card: "#FFFDF8" },
+        ink: { DEFAULT: "#1B1A1F", soft: "#4A4752", faint: "#8C8794" },
+        slate: { canvas: "#17161B", panel: "#222128" },
+        vermilion: { DEFAULT: "#F0532D", dark: "#D23F1C", light: "#FDE3DA" },
+        cobalt: { DEFAULT: "#2F5BFF", light: "#DCE4FF" },
+        sun: { DEFAULT: "#FFC53D", light: "#FFF1CC" },
+        mint: { DEFAULT: "#1FB58F", light: "#D5F4EB" },
+      },
+      fontFamily: {
+        display: ["var(--font-display)", "Georgia", "serif"],
+        sans: ["var(--font-sans)", "system-ui", "sans-serif"],
+        mono: ["var(--font-mono)", "ui-monospace", "monospace"],
+      },
+      boxShadow: {
+        hard: "4px 4px 0 0 #1B1A1F",
+        "hard-sm": "2px 2px 0 0 #1B1A1F",
+        "hard-lg": "8px 8px 0 0 #1B1A1F",
+      },
+      keyframes: {
+        draw: { to: { strokeDashoffset: "0" } },
+        rise: {
+          from: { opacity: "0", transform: "translateY(12px)" },
+          to: { opacity: "1", transform: "translateY(0)" },
+        },
+      },
+      animation: {
+        draw: "draw 1.6s ease-out forwards",
+        rise: "rise 0.5s ease-out both",
+      },
+    },
+  },
 };
 
 export default config;

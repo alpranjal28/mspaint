@@ -21,9 +21,41 @@ const app = express();
 const port = process.env.PORT || 3030;
 
 // middleware
+// The refresh token lives in an httpOnly cookie, so the browser must be allowed
+// to send credentials cross-origin (web :3000 -> api :3030 in development).
+// `origin: "*"` cannot be combined with credentials, so list the web origins.
+const allowedOrigins = (
+  process.env.CORS_ORIGINS ??
+  "http://localhost:3000,http://localhost:3100,https://draw.altherius.in"
+)
+  .split(",")
+  .map((o) => o.trim())
+  .filter(Boolean);
+
 app.use(express.json());
-app.use(cors());
+app.use(cors({ origin: allowedOrigins, credentials: true }));
 app.use(cookieParser());
+
+const refreshCookieOptions = {
+  httpOnly: true,
+  secure: true,
+  sameSite: "lax" as const,
+  maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+};
+
+// Turn a zod error into a response the frontend can show as-is.
+function validationError(error: {
+  issues: { path: (string | number)[]; message: string }[];
+}) {
+  const issue = error.issues[0];
+  const field = issue?.path.join(".");
+  return {
+    message: issue
+      ? `${field ? `${field}: ` : ""}${issue.message}`
+      : "Invalid request",
+    issues: error.issues,
+  };
+}
 
 // routes
 app.get("/", (req, res) => {
@@ -35,7 +67,7 @@ app.get("/", (req, res) => {
 app.post("/signup", async (req, res) => {
   const parsedData = CreateUserSchema.safeParse(req.body);
   if (!parsedData.success) {
-    res.status(400).json(parsedData.error);
+    res.status(400).json(validationError(parsedData.error));
     return;
   }
 
@@ -66,11 +98,7 @@ app.post("/signup", async (req, res) => {
     const token = issueAccessToken(createdUser.id, createdUser.email);
     const refToken = issueRefreshToken(createdUser.id, createdUser.username);
 
-    res.cookie("refreshToken", refToken, {
-      httpOnly: true,
-      secure: true,
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
+    res.cookie("refreshToken", refToken, refreshCookieOptions);
 
     res.json({ username: createdUser.username, token });
 
@@ -87,7 +115,7 @@ app.post("/signin", async (req, res) => {
   try {
     const data = SignInSchema.safeParse(req.body);
     if (!data.success) {
-      res.status(400).json(data.error);
+      res.status(400).json(validationError(data.error));
       return;
     }
 
@@ -112,11 +140,7 @@ app.post("/signin", async (req, res) => {
     const refToken = issueRefreshToken(user.id, user.username);
     const username = user.username;
 
-    res.cookie("refreshToken", refToken, {
-      httpOnly: true,
-      secure: true,
-      maxAge: 7 * 24 * 60 * 60 * 1000, // cookie valid for 7 days
-    });
+    res.cookie("refreshToken", refToken, refreshCookieOptions);
 
     res.json({ username, token });
   } catch (error) {
@@ -156,11 +180,7 @@ app.post("/refresh-token", async (req, res) => {
     // Optionally rotate refresh token:
     const newRefreshToken = issueRefreshToken(user.id, user.username);
 
-    res.cookie("refreshToken", newRefreshToken, {
-      httpOnly: true,
-      secure: true,
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
-    });
+    res.cookie("refreshToken", newRefreshToken, refreshCookieOptions);
 
     res.json({ token: newAccessToken, username: user.username });
   } catch (err) {
@@ -170,7 +190,8 @@ app.post("/refresh-token", async (req, res) => {
 
 app.post("/logout", (req, res) => {
   try {
-    res.clearCookie("refreshToken");
+    const { maxAge: _maxAge, ...clearOptions } = refreshCookieOptions;
+    res.clearCookie("refreshToken", clearOptions);
     res.json({ message: "Logged out" });
   } catch (error) {
     console.error("Logout error:", error);
@@ -185,7 +206,7 @@ app.post("/room", middleware, async (req, res) => {
   try {
     const parsedData = CreateRoomSchems.safeParse(req.body);
     if (!parsedData.success) {
-      res.status(400).json(parsedData.error);
+      res.status(400).json(validationError(parsedData.error));
       return;
     }
     console.log("pardsedData => ", parsedData);

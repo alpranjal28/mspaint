@@ -1,14 +1,28 @@
+# Local dev database for mspaint only. Runs on host port 5434 so it never
+# collides with other projects' Postgres containers on 5432/5433.
+name: mspaint
+
+# Started by `pnpm db:up` / `pnpm dev:local` from the repo root.
+
 services:
   postgres:
-    image: postgres
-    restart: always
+    image: postgres:16-alpine
+    container_name: mspaint-postgres
+    restart: unless-stopped
     environment:
-      - POSTGRES_USER=myuser
-      - POSTGRES_PASSWORD=mypassword
+      - POSTGRES_USER=mspaint
+      - POSTGRES_PASSWORD=mspaint
+      - POSTGRES_DB=mspaint
     volumes:
-      - postgres:/var/lib/postgresql/data
+      - mspaint_postgres:/var/lib/postgresql/data
     ports:
-      - '5432:5432'
+      - "5434:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mspaint -d mspaint"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
 
 volumes:
-  postgres:
+  mspaint_postgres:
+    name: mspaint_postgres

@@ -1,11 +1,18 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useForm, SubmitHandler } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
-import axios, { AxiosError } from "axios";
+import axios from "axios";
 import { HTTP_BACKEND_URL } from "../config";
-// import { AuthFormInputs, AuthResponse } from "../types/auth";
+import {
+  errorMessage,
+  safeNext,
+  saveSession,
+  useRedirectIfAuthed,
+} from "../src/lib/auth";
+import { Logo } from "./ui/Logo";
+import { PageLoader, Spinner } from "./ui/PageLoader";
 
 export interface AuthFormInputs {
   username?: string;
@@ -18,197 +25,229 @@ export interface AuthResponse {
   token: string;
   message?: string;
 }
-const authSchema = z.object({
-  username: z.string().min(3).optional(),
-  email: z.string().email("Invalid email address"),
+
+// Mirrors CreateUserSchema / SignInSchema in packages/common so the backend
+// never rejects something the form let through.
+const signUpSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(3, "Username must be at least 3 characters")
+    .max(20, "Username must be at most 20 characters"),
+  email: z.string().email("Enter a valid email address"),
   password: z.string().min(6, "Password must be at least 6 characters"),
 });
 
+const signInSchema = z.object({
+  email: z.string().email("Enter a valid email address"),
+  password: z.string().min(1, "Enter your password"),
+});
+
 export function AuthPage({ isSignIn }: { isSignIn: boolean }) {
+  const gate = useRedirectIfAuthed();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [next, setNext] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNext(new URLSearchParams(window.location.search).get("next"));
+  }, []);
 
   const {
     register,
     handleSubmit,
     formState: { errors },
-    reset,
   } = useForm<AuthFormInputs>({
-    resolver: zodResolver(authSchema),
-    defaultValues: {
-      email: "",
-      password: "",
-      username: isSignIn ? undefined : "",
-    },
+    resolver: zodResolver(isSignIn ? signInSchema : signUpSchema),
+    defaultValues: isSignIn
+      ? { email: "", password: "" }
+      : { username: "", email: "", password: "" },
   });
 
   const onSubmit: SubmitHandler<AuthFormInputs> = async (data) => {
+    setIsLoading(true);
+    setError(null);
     try {
-      setIsLoading(true);
-      setError(null);
-
-      const response = await axios.post<AuthResponse>(
+      const { data: res } = await axios.post<AuthResponse>(
         `${HTTP_BACKEND_URL}/${isSignIn ? "signin" : "signup"}`,
-        data
+        data,
+        // Lets the browser store the httpOnly refresh-token cookie.
+        { withCredentials: true }
       );
-
-      localStorage.setItem("username", response.data.username);
-      localStorage.setItem("token", response.data.token);
-      reset();
-      window.location.href = "/room";
+      saveSession(res.token, res.username);
+      window.location.replace(safeNext(next));
     } catch (err) {
-      if (err instanceof AxiosError) {
-        setError(err.response?.data?.message || "Authentication failed");
-      } else {
-        setError("An unexpected error occurred");
-      }
-    } finally {
+      setError(
+        errorMessage(
+          err,
+          isSignIn ? "Couldn't sign you in" : "Couldn't create your account"
+        )
+      );
       setIsLoading(false);
     }
   };
 
+  if (gate === "checking") return <PageLoader />;
+
+  const switchHref = `${isSignIn ? "/signup" : "/signin"}${
+    next ? `?next=${encodeURIComponent(next)}` : ""
+  }`;
+  const joiningRoom = next?.startsWith("/room/");
+
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-b from-gray-900 to-gray-800 px-4">
-      <div className="w-full max-w-md">
-        <div className="text-center mb-8">
-          <h1 className="text-white text-2xl font-bold mb-2">MSPaint+</h1>
-          <h2 className="text-4xl font-bold text-white mb-4">
-            {isSignIn ? "Welcome Back" : "Create Account"}
-          </h2>
-          <p className="text-gray-300">
-            {isSignIn
-              ? "Sign in to continue your creative journey"
-              : "Join our community of artists"}
+    <div className="bg-dots min-h-screen">
+      <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
+        <Logo />
+        <a href={switchHref} className="btn-ghost">
+          {isSignIn ? "Create an account" : "I have an account"}
+        </a>
+      </header>
+
+      <main className="mx-auto grid max-w-6xl items-center gap-12 px-6 pb-16 pt-4 lg:grid-cols-[1fr_1.05fr] lg:pt-10">
+        {/* Copy */}
+        <section className="hidden lg:block">
+          <p className="eyebrow mb-5">
+            {isSignIn ? "Welcome back" : "New here?"}
           </p>
-        </div>
+          <h1 className="font-display text-6xl leading-[0.95] tracking-tight xl:text-7xl">
+            {isSignIn ? (
+              <>
+                Pick up the <em className="text-vermilion">pencil</em> where you
+                left it.
+              </>
+            ) : (
+              <>
+                Your seat at the <em className="text-vermilion">shared</em>{" "}
+                sketchbook.
+              </>
+            )}
+          </h1>
+          <ul className="mt-10 space-y-4 text-lg text-ink-soft">
+            {[
+              ["bg-sun", "Rooms you own and rooms you've joined, in one place"],
+              ["bg-mint", "Every stroke syncs live to everyone in the room"],
+              ["bg-cobalt", "Share a short code; no links to lose"],
+            ].map(([color, text]) => (
+              <li key={text} className="flex items-center gap-3">
+                <span className={`h-3 w-3 rounded-full border-2 border-ink ${color}`} />
+                {text}
+              </li>
+            ))}
+          </ul>
+        </section>
 
-        <div className="bg-gray-800/50 backdrop-blur-sm rounded-lg shadow-2xl p-8">
-          {error && (
-            <div className="mb-6 p-3 bg-red-900/50 border border-red-500 text-red-200 rounded">
-              {error}
-            </div>
-          )}
+        {/* Form */}
+        <section className="mx-auto w-full max-w-md">
+          <div className="card relative animate-rise p-8">
+            <span
+              aria-hidden
+              className="absolute -top-3 left-8 h-6 w-20 -rotate-2 rounded-sm bg-sun/80"
+            />
+            <h2 className="font-display text-4xl leading-tight">
+              {isSignIn ? "Sign in" : "Create your account"}
+            </h2>
+            <p className="mb-6 mt-1 text-ink-soft">
+              {joiningRoom
+                ? "You'll head straight back to the room afterwards."
+                : isSignIn
+                  ? "Good to see you again."
+                  : "Takes ten seconds. Then start drawing."}
+            </p>
 
-          <form onSubmit={handleSubmit(onSubmit)} className="space-y-6">
-            {!isSignIn && (
-              <div>
-                <label className="block text-sm font-medium text-gray-300">
-                  Username
-                </label>
-                <input
-                  {...register("username")}
-                  className={`mt-1 block w-full px-3 py-2 bg-gray-700 border rounded-lg shadow-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent ${
-                    errors.username ? "border-red-500" : "border-gray-600"
-                  } text-white placeholder-gray-400`}
-                  type="text"
-                  placeholder="Enter your username"
-                />
-                {errors.username && (
-                  <p className="mt-1 text-sm text-red-400">
-                    {errors.username.message}
-                  </p>
-                )}
+            {error && (
+              <div
+                role="alert"
+                className="mb-5 rounded-xl border-2 border-vermilion bg-vermilion-light px-4 py-3 text-sm font-medium text-vermilion-dark"
+              >
+                {error}
               </div>
             )}
 
-            <div>
-              <label className="block text-sm font-medium text-gray-300">
-                Email
-              </label>
-              <input
-                {...register("email")}
-                className={`mt-1 block w-full px-3 py-2 bg-gray-700 border rounded-lg shadow-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent ${
-                  errors.email ? "border-red-500" : "border-gray-600"
-                } text-white placeholder-gray-400`}
-                type="email"
-                placeholder="Enter your email"
-              />
-              {errors.email && (
-                <p className="mt-1 text-sm text-red-400">
-                  {errors.email.message}
-                </p>
+            <form onSubmit={handleSubmit(onSubmit)} className="space-y-5" noValidate>
+              {!isSignIn && (
+                <Field label="Username" error={errors.username?.message}>
+                  <input
+                    {...register("username")}
+                    id="username"
+                    autoComplete="username"
+                    className={`field ${errors.username ? "field-error" : ""}`}
+                    placeholder="picasso"
+                  />
+                </Field>
               )}
-            </div>
 
-            <div>
-              <label className="block text-sm font-medium text-gray-300">
-                Password
-              </label>
-              <input
-                {...register("password")}
-                className={`mt-1 block w-full px-3 py-2 bg-gray-700 border rounded-lg shadow-sm focus:ring-2 focus:ring-blue-500 focus:border-transparent ${
-                  errors.password ? "border-red-500" : "border-gray-600"
-                } text-white placeholder-gray-400`}
-                type="password"
-                placeholder="Enter your password"
-              />
-              {errors.password && (
-                <p className="mt-1 text-sm text-red-400">
-                  {errors.password.message}
-                </p>
-              )}
-            </div>
+              <Field label="Email" error={errors.email?.message}>
+                <input
+                  {...register("email")}
+                  id="email"
+                  type="email"
+                  autoComplete="email"
+                  className={`field ${errors.email ? "field-error" : ""}`}
+                  placeholder="you@studio.com"
+                />
+              </Field>
 
-            <button
-              type="submit"
-              disabled={isLoading}
-              className="w-full py-3 px-4 border border-transparent rounded-lg shadow-sm text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-blue-500 disabled:opacity-50 disabled:cursor-not-allowed transition-colors"
-            >
-              {isLoading ? (
-                <span className="flex items-center justify-center">
-                  <svg
-                    className="animate-spin -ml-1 mr-3 h-5 w-5 text-white"
-                    xmlns="http://www.w3.org/2000/svg"
-                    fill="none"
-                    viewBox="0 0 24 24"
-                  >
-                    <circle
-                      className="opacity-25"
-                      cx="12"
-                      cy="12"
-                      r="10"
-                      stroke="currentColor"
-                      strokeWidth="4"
-                    />
-                    <path
-                      className="opacity-75"
-                      fill="currentColor"
-                      d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                    />
-                  </svg>
-                  Processing...
-                </span>
-              ) : (
-                <span>{isSignIn ? "Sign In" : "Create Account"}</span>
-              )}
-            </button>
+              <Field label="Password" error={errors.password?.message}>
+                <input
+                  {...register("password")}
+                  id="password"
+                  type="password"
+                  autoComplete={isSignIn ? "current-password" : "new-password"}
+                  className={`field ${errors.password ? "field-error" : ""}`}
+                  placeholder={isSignIn ? "••••••••" : "At least 6 characters"}
+                />
+              </Field>
 
-            <p className="text-sm text-center text-gray-400">
-              {isSignIn ? (
-                <>
-                  Don't have an account?{" "}
-                  <a
-                    href="/signup"
-                    className="font-medium text-blue-400 hover:text-blue-300 transition-colors"
-                  >
-                    Sign up
-                  </a>
-                </>
-              ) : (
-                <>
-                  Already have an account?{" "}
-                  <a
-                    href="/signin"
-                    className="font-medium text-blue-400 hover:text-blue-300 transition-colors"
-                  >
-                    Sign in
-                  </a>
-                </>
-              )}
+              <button
+                type="submit"
+                disabled={isLoading}
+                className="btn-primary btn-lg w-full"
+              >
+                {isLoading ? (
+                  <>
+                    <Spinner /> {isSignIn ? "Signing in" : "Creating account"}
+                  </>
+                ) : isSignIn ? (
+                  "Sign in"
+                ) : (
+                  "Create account"
+                )}
+              </button>
+            </form>
+
+            <p className="mt-6 text-center text-sm text-ink-soft">
+              {isSignIn ? "New to MSPaint+? " : "Already drawing with us? "}
+              <a
+                href={switchHref}
+                className="font-semibold text-ink underline decoration-vermilion decoration-2 underline-offset-4 hover:text-vermilion"
+              >
+                {isSignIn ? "Create an account" : "Sign in"}
+              </a>
             </p>
-          </form>
-        </div>
-      </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  );
+}
+
+function Field({
+  label,
+  error,
+  children,
+}: {
+  label: string;
+  error?: string;
+  children: React.ReactNode;
+}) {
+  const id = label.toLowerCase();
+  return (
+    <div>
+      <label htmlFor={id} className="field-label">
+        {label}
+      </label>
+      {children}
+      {error && <p className="mt-1.5 text-sm font-medium text-vermilion-dark">{error}</p>}
     </div>
   );
 }

@@ -1,3 +1,77 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
+
+@layer base {
+  html {
+    @apply bg-paper text-ink antialiased;
+  }
+  ::selection {
+    @apply bg-sun text-ink;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-cobalt ring-offset-2 ring-offset-paper;
+  }
+}
+
+@layer components {
+  /* Dotted sketchbook paper */
+  .bg-dots {
+    background-color: theme("colors.paper.DEFAULT");
+    background-image: radial-gradient(
+      theme("colors.ink.DEFAULT / 14%") 1px,
+      transparent 1px
+    );
+    background-size: 22px 22px;
+  }
+  .bg-dots-dark {
+    background-color: theme("colors.slate.canvas");
+    background-image: radial-gradient(
+      rgb(255 255 255 / 7%) 1px,
+      transparent 1px
+    );
+    background-size: 24px 24px;
+  }
+
+  .btn {
+    @apply inline-flex items-center justify-center gap-2 rounded-xl border-2 border-ink px-5 py-2.5
+      text-sm font-semibold transition-all duration-150 select-none
+      active:translate-x-[2px] active:translate-y-[2px] active:shadow-none
+      disabled:cursor-not-allowed disabled:opacity-50 disabled:active:translate-x-0 disabled:active:translate-y-0;
+  }
+  .btn-primary {
+    @apply btn bg-vermilion text-white shadow-hard-sm hover:bg-vermilion-dark hover:-translate-y-px hover:shadow-hard;
+  }
+  .btn-secondary {
+    @apply btn bg-paper-card text-ink shadow-hard-sm hover:bg-sun-light hover:-translate-y-px hover:shadow-hard;
+  }
+  .btn-ghost {
+    @apply btn border-transparent bg-transparent text-ink-soft hover:bg-ink/5 hover:text-ink active:translate-x-0 active:translate-y-0;
+  }
+  .btn-danger {
+    @apply btn bg-ink text-white shadow-hard-sm hover:bg-vermilion-dark hover:-translate-y-px hover:shadow-hard;
+  }
+  .btn-lg {
+    @apply px-7 py-3.5 text-base;
+  }
+
+  .card {
+    @apply rounded-2xl border-2 border-ink bg-paper-card shadow-hard;
+  }
+
+  .field-label {
+    @apply mb-1.5 block text-sm font-semibold text-ink;
+  }
+  .field {
+    @apply block w-full rounded-xl border-2 border-ink/80 bg-white px-4 py-2.5 text-ink
+      placeholder:text-ink-faint transition-shadow
+      focus:border-ink focus:shadow-hard-sm focus:outline-none focus:ring-0;
+  }
+  .field-error {
+    @apply border-vermilion focus:border-vermilion;
+  }
+
+  .eyebrow {
+    @apply font-mono text-xs font-medium uppercase tracking-[0.18em] text-ink-soft;
+  }
+}

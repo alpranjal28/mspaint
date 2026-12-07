@@ -1,6 +1,4 @@
-import axios from "axios";
-import { HTTP_BACKEND_URL } from "../config";
-import { useRefreshToken } from "../src/lib/auth";
+import { authedRequest } from "../src/lib/auth";
 
 // shapes
 interface RectProps {
@@ -82,14 +80,13 @@ export default async function getExistingShapes(
   roomId: number
 ): Promise<Payload[]> {
   try {
-    const res = await axios.get(`${HTTP_BACKEND_URL}/room/${roomId}`, {
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: localStorage.getItem("token"),
-      },
+    // 401s are refreshed/redirected inside authedRequest.
+    const data = await authedRequest<{ messages: any[] }>({
+      method: "GET",
+      url: `/room/${roomId}`,
     });
 
-    const erasedDataFilter = res.data.messages.filter(
+    const erasedDataFilter = data.messages.filter(
       (message: any) => message.erased !== true
     );
     console.log("not erased data from server/db", erasedDataFilter);
@@ -120,12 +117,6 @@ export default async function getExistingShapes(
     return validPayloads as Payload[];
   } catch (error: any) {
     console.log("Error fetching shapes:", error);
-    if (error.response && error.response.status === 401) {
-      const refreshed = await useRefreshToken();
-      if (refreshed) {
-        return getExistingShapes(roomId); // Retry the request
-      }
-    }
     return [];
   }
 }

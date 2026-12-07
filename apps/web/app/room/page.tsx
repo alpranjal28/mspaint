@@ -1,10 +1,18 @@
 "use client";
-import { useState, useEffect } from "react";
+import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import axios, { AxiosError } from "axios";
-import { HTTP_BACKEND_URL } from "../../config";
+import { Check, Copy, LogOut, Plus, Ticket, Trash2 } from "lucide-react";
 import { DeleteModal, LeaveModal } from "../../components/ExitRoom";
-import { LogOut, Share2, Trash } from "lucide-react";
+import { Logo } from "../../components/ui/Logo";
+import { Modal } from "../../components/ui/Modal";
+import { PageLoader, Spinner } from "../../components/ui/PageLoader";
+import {
+  authedRequest,
+  errorMessage,
+  getUsername,
+  signOut,
+  useRequireAuth,
+} from "../../src/lib/auth";
 
 export interface Room {
   id: number;
@@ -24,381 +32,347 @@ export interface CreateRoomResponse {
   room: Room;
   message: string;
 }
+
+const BANDS = ["bg-vermilion", "bg-sun", "bg-mint", "bg-cobalt"];
+
 export default function RoomsPage() {
-  const [rooms, setRooms] = useState<Room[]>([]);
+  const gate = useRequireAuth();
+  const [rooms, setRooms] = useState<Room[] | null>(null);
+  const [username, setUsername] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
   const [isCreating, setIsCreating] = useState(false);
   const [newRoomName, setNewRoomName] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [isLeaveModalOpen, setIsLeaveModalOpen] = useState(false);
-  const [roomToLeave, setRoomToLeave] = useState<Room | null>(null);
-  const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [roomToDelete, setRoomToDelete] = useState<Room | null>(null);
-  const [isJoinModalOpen, setIsJoinModalOpen] = useState(false);
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const [isJoinOpen, setIsJoinOpen] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [joinError, setJoinError] = useState<string | null>(null);
 
-  useEffect(() => {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      window.location.href = "/signin";
-      return;
+  const [roomToLeave, setRoomToLeave] = useState<Room | null>(null);
+  const [roomToDelete, setRoomToDelete] = useState<Room | null>(null);
+
+  const fetchRooms = useCallback(async () => {
+    try {
+      const data = await authedRequest<RoomResponse>({ method: "GET", url: "/rooms" });
+      setRooms(data.rooms);
+      setError(null);
+    } catch (err) {
+      setRooms((r) => r ?? []);
+      setError(errorMessage(err, "Failed to load rooms"));
     }
-    fetchRooms();
   }, []);
 
-  const fetchRooms = async () => {
-    try {
-      console.log("fetching existing rooms");
-      const token = localStorage.getItem("token");
-      const { data } = await axios.get<RoomResponse>(
-        `${HTTP_BACKEND_URL}/rooms/`,
-        {
-          headers: {
-            Authorization: `${token}`,
-          },
-        }
-      );
-      console.log(data);
-
-      setRooms(data.rooms);
-    } catch (err) {
-      handleError(err, "Failed to load rooms");
-    }
-  };
+  useEffect(() => {
+    if (gate !== "allowed") return;
+    setUsername(getUsername());
+    fetchRooms();
+  }, [gate, fetchRooms]);
 
   const createRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBusy(true);
+    setCreateError(null);
     try {
-      const token = localStorage.getItem("token");
-      const { data } = await axios.post<CreateRoomResponse>(
-        `${HTTP_BACKEND_URL}/room/`,
-        { name: newRoomName },
-        {
-          headers: {
-            Authorization: `${token}`,
-          },
-        }
-      );
-      fetchRooms();
+      await authedRequest<CreateRoomResponse>({
+        method: "POST",
+        url: "/room",
+        data: { name: newRoomName.trim() },
+      });
       setNewRoomName("");
       setIsCreating(false);
+      await fetchRooms();
     } catch (err) {
-      handleError(err, "Failed to create room");
+      setCreateError(errorMessage(err, "Failed to create room"));
+    } finally {
+      setBusy(false);
     }
   };
 
   const joinRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    setBusy(true);
     setJoinError(null);
     try {
-      const token = localStorage.getItem("token");
-      await axios.post(
-        `${HTTP_BACKEND_URL}/room/join`,
-        { code: joinCode },
-        {
-          headers: {
-            Authorization: `${token}`,
-          },
-        }
-      );
-      setIsJoinModalOpen(false);
-      setJoinCode("");
-      fetchRooms();
+      await authedRequest({
+        method: "POST",
+        url: "/room/join",
+        data: { code: joinCode.trim().toUpperCase() },
+      });
+      closeJoin();
+      await fetchRooms();
     } catch (err) {
-      if (err instanceof AxiosError) {
-        setJoinError(err.response?.data?.message || "Failed to join room");
-      } else {
-        setJoinError("Failed to join room");
-      }
+      setJoinError(errorMessage(err, "Failed to join room"));
+    } finally {
+      setBusy(false);
     }
   };
 
-  const initiateLeave = (room: Room) => {
-    setRoomToLeave(room);
-    setIsLeaveModalOpen(true);
+  const closeJoin = () => {
+    setIsJoinOpen(false);
+    setJoinCode("");
+    setJoinError(null);
   };
 
   const confirmLeave = async () => {
     if (!roomToLeave) return;
     try {
-      const token = localStorage.getItem("token");
-      await axios.post(
-        `${HTTP_BACKEND_URL}/room/${roomToLeave.id}/leave`,
-        {},
-        {
-          headers: {
-            Authorization: `${token}`,
-          },
-        }
-      );
-      setRooms(rooms.filter((room) => room.id !== roomToLeave.id));
-      setIsLeaveModalOpen(false);
-      setRoomToLeave(null);
+      await authedRequest({ method: "POST", url: `/room/${roomToLeave.id}/leave` });
+      setRooms((rs) => rs?.filter((r) => r.id !== roomToLeave.id) ?? null);
     } catch (err) {
-      handleError(err, "Failed to leave room");
+      setError(errorMessage(err, "Failed to leave room"));
     }
+    setRoomToLeave(null);
   };
 
-  const initiateDelete = (room: Room) => {
-    setRoomToDelete(room);
-    setIsDeleteModalOpen(true);
-  };
   const confirmDelete = async () => {
     if (!roomToDelete) return;
-
     try {
-      const token = localStorage.getItem("token");
-      await axios.delete(`${HTTP_BACKEND_URL}/room/${roomToDelete.id}/delete`, {
-        headers: {
-          Authorization: `${token}`,
-        },
-      });
-      setRooms(rooms.filter((room) => room.id !== roomToDelete.id));
-      setIsDeleteModalOpen(false);
-      setRoomToDelete(null);
+      await authedRequest({ method: "DELETE", url: `/room/${roomToDelete.id}/delete` });
+      setRooms((rs) => rs?.filter((r) => r.id !== roomToDelete.id) ?? null);
     } catch (err) {
-      handleError(err, "Failed to delete room");
+      setError(errorMessage(err, "Failed to delete room"));
     }
+    setRoomToDelete(null);
   };
 
-  const refreshToken = () => {
-    axios
-      .post(`${HTTP_BACKEND_URL}/refresh-token`, {}, { withCredentials: true })
-      .then((res) => {
-        const { token } = res.data;
-        localStorage.setItem("token", token);
-      })
-      .catch((err) => {
-        if (err.response?.status === 401) {
-          window.location.href = "/signin";
-        }
-      });
-  };
-
-  const handleError = async (err: unknown, defaultMessage: string) => {
-    if (err instanceof AxiosError) {
-      setError(err.response?.data?.message || defaultMessage);
-      if (err.response?.status === 401) {
-        // Handle unauthorized access
-        try {
-          refreshToken();
-          // Retry the original request
-          fetchRooms();
-        } catch (refreshError) {
-          setError("Session expired. Please sign in again.");
-          setTimeout(() => {
-            window.location.href = "/signin";
-          }, 2000);
-        }
-      }
-    } else {
-      setError(defaultMessage);
-    }
-  };
+  if (gate === "checking") return <PageLoader />;
 
   return (
-    <div className="min-h-screen bg-gradient-to-b from-gray-900 to-gray-800 px-4 py-12">
-      <div className="max-w-4xl mx-auto">
-        {/* Header */}
-        <div className="text-center mb-12">
-          <h1 className="text-4xl font-bold text-white mb-4">
-            Your Drawing Rooms
-          </h1>
-          <p className="text-gray-400 mb-8">
-            Create or join rooms to collaborate with others
-          </p>
-
-          <button
-            onClick={() => setIsCreating(true)}
-            className="top-3 left-0 right-0 px-6 py-3 bg-blue-600 text-white rounded-lg font-medium 
-              hover:bg-blue-700 transition-colors shadow-lg shadow-blue-500/25"
-          >
-            Create New Room
-          </button>
-          <button
-            onClick={() => setIsJoinModalOpen(true)}
-            className="ml-4 px-6 py-3 bg-blue-600 text-white rounded-lg font-medium 
-    hover:bg-blue-700 transition-colors shadow-lg shadow-blue-500/25"
-          >
-            Join Room
-          </button>
-        </div>
-
-        {/* Create Room Form */}
-        {isCreating && (
-          <div className="mb-8 p-6 bg-gray-800/50 backdrop-blur-sm rounded-lg border border-gray-700/50">
-            <form onSubmit={createRoom} className="space-y-4">
-              <input
-                type="text"
-                value={newRoomName}
-                onChange={(e) => setNewRoomName(e.target.value)}
-                placeholder="Enter room name"
-                autoFocus
-                className="w-full px-4 py-2 bg-gray-700 border border-gray-600 rounded-lg 
-                  text-white placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                required
-              />
-              <div className="flex gap-2">
-                <button
-                  type="submit"
-                  className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-                >
-                  Create Room
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsCreating(false)}
-                  className="px-4 py-2 bg-gray-700 text-gray-300 rounded-lg hover:bg-gray-600 transition-colors"
-                >
-                  Cancel
-                </button>
-                {error && (
-                  <div className="px-4 py-2 bg-red-900/50 border border-red-500 text-red-200 rounded-lg">
-                    {error}
-                  </div>
-                )}
-              </div>
-            </form>
-          </div>
-        )}
-
-        {isJoinModalOpen && (
-          <div className="fixed inset-0 bg-black bg-opacity-50 backdrop-blur-sm flex items-center justify-center z-50">
-            <div className="bg-gray-800 rounded-lg p-6 w-full max-w-md mx-4 border border-gray-700 shadow-xl">
-              <h3 className="text-xl font-semibold text-white mb-4">
-                Join Room
-              </h3>
-              <form onSubmit={joinRoom} className="space-y-4">
-                <input
-                  type="text"
-                  value={joinCode}
-                  autoFocus
-                  onChange={(e) => setJoinCode(e.target.value)}
-                  placeholder="Enter share code"
-                  className="w-full px-4 py-2 bg-gray-700 border border-gray-600 rounded-lg 
-            text-white placeholder-gray-400 focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-                  required
-                />
-                {joinError && (
-                  <div className="text-red-400 text-sm">{joinError}</div>
-                )}
-                <div className="flex justify-end gap-3">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setIsJoinModalOpen(false);
-                      setJoinCode("");
-                      setJoinError(null);
-                    }}
-                    className="px-4 py-2 bg-gray-700 text-gray-300 rounded-lg hover:bg-gray-600 transition-colors"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-                  >
-                    Join
-                  </button>
-                </div>
-              </form>
-            </div>
-          </div>
-        )}
-
-        {/* Rooms Grid */}
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {rooms.map((room) => (
-            <div
-              key={room.id}
-              className="p-6 bg-gray-800/50 backdrop-blur-sm rounded-lg border border-gray-700/50 
-                hover:border-gray-600/50 transition-colors"
-            >
-              <div className="flex justify-between items-start mb-4">
-                <h3 className="text-xl font-medium text-white">{room.name}</h3>
-                {/* copy share code to clipboard */}
-
-                {room.isOwner && (
-                  <div className="gap-5 flex">
-                    <button
-                      onClick={() => {
-                        navigator.clipboard.writeText(room.shareCode);
-                      }}
-                      className="text-gray-400/50 hover:text-blue-400 transition-colors"
-                      title="Copy Share Code"
-                    >
-                      <Share2 />
-                    </button>
-                    <button
-                      onClick={() => initiateDelete(room)}
-                      className="text-gray-400/50 hover:text-red-400 transition-colors"
-                      title="Delete Room"
-                    >
-                      <Trash />
-                    </button>
-                  </div>
-                )}
-                {!room.isOwner && (
-                  <button
-                    onClick={() => initiateLeave(room)}
-                    className="text-gray-400/50 hover:text-red-400 transition-colors"
-                    title="Leave Room"
-                  >
-                    <LogOut />
-                  </button>
-                )}
-              </div>
-              {room.isOwner ? (
-                <p className="text-gray-400 text-sm mb-4">
-                  Created {new Date(room.createdAt).toLocaleDateString()}
-                </p>
-              ) : (
-                <p className="text-gray-400 text-sm mb-4">
-                  Joined {new Date(room.joinedAt).toLocaleDateString()}
-                </p>
-              )}
-              <Link
-                href={`/room/${room.id}`}
-                className="inline-block px-4 py-2 bg-blue-600/20 text-blue-400 rounded-lg 
-                  hover:bg-blue-600/30 transition-colors text-sm"
-              >
-                Join Room →
-              </Link>
-            </div>
-          ))}
-        </div>
-
-        {/* Empty State */}
-        {rooms.length === 0 && !isCreating && (
-          <div className="text-center py-12">
-            <p className="text-gray-400 mb-4">No rooms found</p>
-            <button
-              onClick={() => setIsCreating(true)}
-              className="text-blue-400 hover:text-blue-300 transition-colors"
-            >
-              Create your first room
+    <div className="bg-dots min-h-screen">
+      <header className="border-b-2 border-ink/10 bg-paper/80 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-6">
+          <Logo href="/room" />
+          <div className="flex items-center gap-3">
+            {username && (
+              <span className="hidden items-center gap-2 text-sm font-medium text-ink-soft sm:flex">
+                <span className="grid h-8 w-8 place-items-center rounded-full border-2 border-ink bg-cobalt text-xs font-bold uppercase text-white">
+                  {username.slice(0, 1)}
+                </span>
+                {username}
+              </span>
+            )}
+            <button onClick={signOut} className="btn-ghost" title="Sign out">
+              <LogOut className="h-4 w-4" />
+              <span className="hidden sm:inline">Sign out</span>
             </button>
           </div>
+        </div>
+      </header>
+
+      <main className="mx-auto max-w-6xl px-6 py-12">
+        <div className="flex flex-col justify-between gap-6 md:flex-row md:items-end">
+          <div>
+            <p className="eyebrow mb-2">Your studio</p>
+            <h1 className="font-display text-6xl tracking-tight">Rooms</h1>
+          </div>
+          <div className="flex flex-wrap gap-3">
+            <button onClick={() => setIsJoinOpen(true)} className="btn-secondary">
+              <Ticket className="h-4 w-4" /> Join with code
+            </button>
+            <button
+              onClick={() => {
+                setIsCreating(true);
+                setCreateError(null);
+              }}
+              className="btn-primary"
+            >
+              <Plus className="h-4 w-4" /> New room
+            </button>
+          </div>
+        </div>
+
+        {error && (
+          <div
+            role="alert"
+            className="mt-8 rounded-xl border-2 border-vermilion bg-vermilion-light px-4 py-3 text-sm font-medium text-vermilion-dark"
+          >
+            {error}
+          </div>
         )}
-      </div>
+
+        {isCreating && (
+          <form onSubmit={createRoom} className="card mt-8 animate-rise p-5">
+            <label htmlFor="room-name" className="field-label">
+              Name your room
+            </label>
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <input
+                id="room-name"
+                value={newRoomName}
+                onChange={(e) => setNewRoomName(e.target.value)}
+                placeholder="sprint-planning"
+                autoFocus
+                required
+                minLength={3}
+                maxLength={20}
+                className="field flex-1"
+              />
+              <div className="flex gap-2">
+                <button type="submit" disabled={busy} className="btn-primary">
+                  {busy ? <Spinner className="h-4 w-4" /> : "Create"}
+                </button>
+                <button type="button" onClick={() => setIsCreating(false)} className="btn-ghost">
+                  Cancel
+                </button>
+              </div>
+            </div>
+            <p className="mt-2 text-xs text-ink-faint">3–20 characters. Must be unique.</p>
+            {createError && (
+              <p className="mt-2 text-sm font-medium text-vermilion-dark">{createError}</p>
+            )}
+          </form>
+        )}
+
+        {rooms === null ? (
+          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {[0, 1, 2].map((i) => (
+              <div key={i} className="h-48 animate-pulse rounded-2xl border-2 border-ink/10 bg-paper-deep" />
+            ))}
+          </div>
+        ) : rooms.length === 0 ? (
+          !isCreating && (
+            <div className="mt-10 rounded-2xl border-2 border-dashed border-ink/30 px-6 py-20 text-center">
+              <p className="font-display text-4xl">A clean slate.</p>
+              <p className="mx-auto mt-2 max-w-sm text-ink-soft">
+                Start a room of your own, or join a friend’s with their share code.
+              </p>
+              <button onClick={() => setIsCreating(true)} className="btn-primary mt-6">
+                <Plus className="h-4 w-4" /> Create your first room
+              </button>
+            </div>
+          )
+        ) : (
+          <div className="mt-10 grid gap-6 sm:grid-cols-2 lg:grid-cols-3">
+            {rooms.map((room) => (
+              <RoomCard
+                key={room.id}
+                room={room}
+                onDelete={() => setRoomToDelete(room)}
+                onLeave={() => setRoomToLeave(room)}
+              />
+            ))}
+          </div>
+        )}
+      </main>
+
+      <Modal open={isJoinOpen} onClose={closeJoin} title="Join a room">
+        <p className="mb-5 text-ink-soft">Paste the 8-character code the room owner shared with you.</p>
+        <form onSubmit={joinRoom} className="space-y-4">
+          <input
+            value={joinCode}
+            autoFocus
+            onChange={(e) => setJoinCode(e.target.value)}
+            placeholder="K7QX2M9P"
+            required
+            className="field text-center font-mono text-xl uppercase tracking-[0.3em]"
+          />
+          {joinError && <p className="text-sm font-medium text-vermilion-dark">{joinError}</p>}
+          <div className="flex justify-end gap-3">
+            <button type="button" onClick={closeJoin} className="btn-ghost">
+              Cancel
+            </button>
+            <button type="submit" disabled={busy} className="btn-primary">
+              {busy ? <Spinner className="h-4 w-4" /> : "Join"}
+            </button>
+          </div>
+        </form>
+      </Modal>
+
       <DeleteModal
-        isOpen={isDeleteModalOpen}
-        onClose={() => {
-          setIsDeleteModalOpen(false);
-          setRoomToDelete(null);
-        }}
+        isOpen={!!roomToDelete}
+        onClose={() => setRoomToDelete(null)}
         onConfirm={confirmDelete}
         roomName={roomToDelete?.name || ""}
       />
       <LeaveModal
-        isOpen={isLeaveModalOpen}
-        onClose={() => {
-          setIsLeaveModalOpen(false);
-          setRoomToLeave(null);
-        }}
+        isOpen={!!roomToLeave}
+        onClose={() => setRoomToLeave(null)}
         onConfirm={confirmLeave}
         roomName={roomToLeave?.name || ""}
       />
     </div>
+  );
+}
+
+function RoomCard({
+  room,
+  onDelete,
+  onLeave,
+}: {
+  room: Room;
+  onDelete: () => void;
+  onLeave: () => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  const band = BANDS[room.id % BANDS.length];
+  const date = new Date(room.isOwner ? room.createdAt : room.joinedAt).toLocaleDateString(
+    undefined,
+    { month: "short", day: "numeric", year: "numeric" }
+  );
+
+  const copy = async () => {
+    await navigator.clipboard.writeText(room.shareCode);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+
+  return (
+    <article className="card group flex flex-col overflow-hidden transition-transform hover:-translate-y-1 hover:shadow-hard-lg">
+      <div className={`h-3 border-b-2 border-ink ${band}`} />
+      <div className="flex flex-1 flex-col p-5">
+        <div className="flex items-start justify-between gap-3">
+          <div className="min-w-0">
+            <h3 className="truncate text-xl font-semibold">{room.name}</h3>
+            <p className="mt-0.5 text-sm text-ink-faint">
+              {room.isOwner ? "Created" : "Joined"} {date}
+            </p>
+          </div>
+          <span
+            className={`shrink-0 rounded-full border-2 border-ink px-2.5 py-0.5 text-xs font-semibold ${
+              room.isOwner ? "bg-sun-light" : "bg-cobalt-light"
+            }`}
+          >
+            {room.isOwner ? "Owner" : "Member"}
+          </span>
+        </div>
+
+        {room.isOwner && room.shareCode && (
+          <button
+            onClick={copy}
+            className="mt-4 flex items-center justify-between rounded-xl border-2 border-dashed border-ink/30 px-3 py-2 text-left transition-colors hover:border-ink hover:bg-paper"
+            title="Copy share code"
+          >
+            <span className="font-mono text-sm tracking-[0.2em]">{room.shareCode}</span>
+            <span className="flex items-center gap-1 text-xs font-semibold text-ink-soft">
+              {copied ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-mint" /> Copied
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" /> Copy
+                </>
+              )}
+            </span>
+          </button>
+        )}
+
+        <div className="mt-auto flex items-center justify-between pt-5">
+          <Link href={`/room/${room.id}`} className="btn-secondary py-2">
+            Open canvas →
+          </Link>
+          <button
+            onClick={room.isOwner ? onDelete : onLeave}
+            className="rounded-lg p-2 text-ink-faint transition-colors hover:bg-vermilion-light hover:text-vermilion-dark"
+            title={room.isOwner ? "Delete room" : "Leave room"}
+            aria-label={room.isOwner ? "Delete room" : "Leave room"}
+          >
+            {room.isOwner ? <Trash2 className="h-4 w-4" /> : <LogOut className="h-4 w-4" />}
+          </button>
+        </div>
+      </div>
+    </article>
   );
 }

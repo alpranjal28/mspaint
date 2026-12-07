@@ -1,113 +1,108 @@
 "use client";
 import { useEffect, useState } from "react";
 import { WS_BACKEND_URL } from "../config";
+import { ensureSession, redirectToAuth, useRequireAuth } from "../src/lib/auth";
 import Canvas from "./Canvas";
 
+const MESSAGES = [
+  "sharpening pencils",
+  "mixing colors",
+  "stretching the canvas",
+  "rinsing brushes",
+  "unrolling paper",
+  "finding the good eraser",
+  "warming up the ink",
+  "laying out the palette",
+];
+
+type Phase = "connecting" | "open" | "failed";
+
 export default function LoadingCanvas({ roomId }: { roomId: number }) {
+  const gate = useRequireAuth();
   const [socket, setSocket] = useState<WebSocket | null>(null);
-  const [loadingText, setLoadingText] = useState("let's paint");
+  const [phase, setPhase] = useState<Phase>("connecting");
+  const [attempt, setAttempt] = useState(0);
+  const [loadingText, setLoadingText] = useState(MESSAGES[0]!);
 
   useEffect(() => {
-    const messages = [
-      "cleaning tools",
-      "cleaning room",
-      "have fun",
-      "what's on your mind",
-      "let's paint",
-      "let's draw",
-      "let's sketch",
-      "mixing colors",
-      "sharpening pencils",
-      "unleash creativity",
-      "time to create",
-      "art is calling",
-      "ready to doodle?",
-      "splash some color",
-      "masterpiece loading",
-      "canvas awaits",
-      "paint the world",
-      "draw your dreams",
-      "color outside lines",
-      "create magic",
-      "artistic vibes",
-      "brush strokes ready",
-      "imagination mode",
-      "creative chaos",
-      "pixel perfect",
-    ];
-    const randomInt = Math.floor(Math.random() * messages.length);
-    setLoadingText(messages[randomInt] as string);
+    setLoadingText(MESSAGES[Math.floor(Math.random() * MESSAGES.length)]!);
   }, []);
 
   useEffect(() => {
-    console.log("sending WS connection request");
-    const ws = new WebSocket(
-      `${WS_BACKEND_URL}?token=${localStorage.getItem("token")}`
-    );
-    console.log("sent WS connection request");
-    
-    ws.onerror = (e) => console.log("Websocket error:", e);
-    ws.onopen = () => {
-      console.log(`connecting to ws canvas of room ${roomId}`);
+    if (gate !== "allowed") return;
+    let ws: WebSocket | null = null;
+    let cancelled = false;
+    setPhase("connecting");
 
-      setSocket(ws);
-      ws.send(JSON.stringify({ type: "subscribe", roomId }));
-      console.log("ws connected to canvas");
+    // Use a token that's valid right now; the WS server closes on bad tokens
+    // without telling us why, which used to leave this screen spinning forever.
+    ensureSession().then((token) => {
+      if (cancelled) return;
+      if (!token) return redirectToAuth();
+
+      ws = new WebSocket(`${WS_BACKEND_URL}?token=${encodeURIComponent(token)}`);
+      let opened = false;
+      ws.onopen = () => {
+        opened = true;
+        ws!.send(JSON.stringify({ type: "subscribe", roomId }));
+        setSocket(ws);
+        setPhase("open");
+      };
+      ws.onerror = (e) => console.log("Websocket error:", e);
+      ws.onclose = () => {
+        if (cancelled) return;
+        setSocket(null);
+        setPhase("failed");
+        if (!opened) console.log("WS closed before opening for room", roomId);
+      };
+    });
+
+    return () => {
+      cancelled = true;
+      ws?.close();
     };
+  }, [gate, roomId, attempt]);
 
-    ws.onclose = () => {
-      console.log("disconnected from ws canvas of room ", roomId);
-      setSocket(null);
-    };
-  }, [roomId]);
+  if (socket && phase === "open") return <Canvas roomId={roomId} socket={socket} />;
 
-  if (!socket) {
-    return (
-      <div className="h-screen flex items-center justify-center bg-gradient-to-b from-gray-900 to-gray-800">
-        <div className="flex flex-col items-center justify-center space-y-8">
-          {/* Animated Paint Brush */}
-          <div className="relative">
-            <div className="w-16 h-16 animate-spin">
-              <svg
-                viewBox="0 0 64 64"
-                className="w-full h-full text-yellow-400"
-              >
-                <path
-                  fill="currentColor"
-                  d="M32 8l-8 16h16l-8-16zm-4 20v28c0 2 2 4 4 4s4-2 4-4V28h-8z"
-                />
-              </svg>
-            </div>
-            <div className="absolute -top-2 -right-2 w-6 h-6 bg-red-500 rounded-full animate-bounce"></div>
-            <div className="absolute -bottom-2 -left-2 w-4 h-4 bg-blue-500 rounded-full animate-bounce delay-150"></div>
-            <div className="absolute top-1/2 -right-4 w-3 h-3 bg-green-500 rounded-full animate-bounce delay-300"></div>
+  return (
+    <div className="bg-dots-dark grid h-screen place-items-center px-6 text-white">
+      {phase === "failed" ? (
+        <div className="max-w-sm text-center">
+          <p className="font-display text-5xl">Lost the line.</p>
+          <p className="mt-3 text-white/60">
+            We couldn’t reach this room’s live session. Check your connection and try again.
+          </p>
+          <div className="mt-8 flex justify-center gap-3">
+            <a href="/room" className="btn border-white/30 text-white hover:bg-white/10">
+              Back to rooms
+            </a>
+            <button
+              onClick={() => setAttempt((a) => a + 1)}
+              className="btn border-white bg-sun text-ink hover:bg-white"
+            >
+              Retry
+            </button>
           </div>
-
-          {/* Animated Text */}
-          <div className="text-center">
-            <div className="text-5xl font-bold text-white mb-4 animate-pulse">
-              {loadingText}
-            </div>
-            <div className="flex items-center justify-center space-x-2">
-              <div className="text-2xl font-semibold text-blue-300">
-                Loading
-              </div>
-              <div className="flex space-x-1">
-                <div className="w-2 h-2 bg-blue-400 rounded-full animate-bounce"></div>
-                <div className="w-2 h-2 bg-blue-400 rounded-full animate-bounce delay-100"></div>
-                <div className="w-2 h-2 bg-blue-400 rounded-full animate-bounce delay-200"></div>
-              </div>
-            </div>
-          </div>
-
-          {/* Paint Splashes */}
-          <div className="absolute top-20 left-20 w-8 h-8 bg-pink-500 rounded-full opacity-60 animate-ping"></div>
-          <div className="absolute bottom-32 right-24 w-6 h-6 bg-yellow-500 rounded-full opacity-60 animate-ping delay-500"></div>
-          <div className="absolute top-1/3 right-16 w-4 h-4 bg-green-500 rounded-full opacity-60 animate-ping delay-1000"></div>
         </div>
-      </div>
-    );
-  }
-
-  return <Canvas roomId={roomId} socket={socket} />;
+      ) : (
+        <div className="flex flex-col items-center" role="status" aria-live="polite">
+          <svg viewBox="0 0 240 60" className="w-56" aria-hidden>
+            <path
+              d="M10 40 C 40 10, 70 55, 100 30 S 160 10, 190 35 S 225 45, 232 22"
+              fill="none"
+              stroke="#FFC53D"
+              strokeWidth="5"
+              strokeLinecap="round"
+              strokeDasharray="300"
+              strokeDashoffset="300"
+              className="animate-draw [animation-iteration-count:infinite]"
+            />
+          </svg>
+          <p className="mt-6 font-display text-5xl italic">{loadingText}</p>
+          <p className="eyebrow mt-3 !text-white/50">Joining room {roomId}</p>
+        </div>
+      )}
+    </div>
+  );
 }
