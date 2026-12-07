@@ -113,7 +113,9 @@ export class Game {
     socket: WebSocket,
     selectedTool: Tools,
     private startInteracting: () => void,
-    private onStopInteracting: () => void
+    private onStopInteracting: () => void,
+    /** Room-level server events the UI cares about (e.g. join requests). */
+    private onRoomEvent?: (event: { type: string; [key: string]: unknown }) => void
   ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d")!;
@@ -161,6 +163,8 @@ export class Game {
           lastSeen: Date.now(),
         });
         this.render();
+      } else if (data.type === "join-requests") {
+        this.onRoomEvent?.(data);
       } else if (data.type === "cursor-leave") {
         if (this.cursors.delete(data.connId)) this.render();
       } else if (data.type === "broadcasted") {

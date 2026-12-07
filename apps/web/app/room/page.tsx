@@ -1,8 +1,9 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { Check, Copy, LogOut, Plus, Ticket, Trash2 } from "lucide-react";
+import { Check, Copy, LogOut, Plus, Ticket, Trash2, Users } from "lucide-react";
 import { DeleteModal, LeaveModal } from "../../components/ExitRoom";
+import { RoomMembers } from "../../components/RoomMembers";
 import { Logo } from "../../components/ui/Logo";
 import { Modal } from "../../components/ui/Modal";
 import { PageLoader, Spinner } from "../../components/ui/PageLoader";
@@ -21,6 +22,11 @@ export interface Room {
   createdAt: string;
   joinedAt: string;
   isOwner: boolean;
+  /** Owner only: requests waiting for approval / approved members. */
+  pendingCount?: number;
+  memberCount?: number;
+  /** Non-owner only: "pending" until the owner approves. */
+  status?: "approved" | "pending";
 }
 
 export interface RoomResponse {
@@ -52,6 +58,8 @@ export default function RoomsPage() {
 
   const [roomToLeave, setRoomToLeave] = useState<Room | null>(null);
   const [roomToDelete, setRoomToDelete] = useState<Room | null>(null);
+  const [membersRoom, setMembersRoom] = useState<Room | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const fetchRooms = useCallback(async () => {
     try {
@@ -68,6 +76,11 @@ export default function RoomsPage() {
     if (gate !== "allowed") return;
     setUsername(getUsername());
     fetchRooms();
+    // Keep request badges and pending/approved states fresh.
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") fetchRooms();
+    }, 15_000);
+    return () => window.clearInterval(timer);
   }, [gate, fetchRooms]);
 
   const createRoom = async (e: React.FormEvent) => {
@@ -101,6 +114,7 @@ export default function RoomsPage() {
         data: { code: joinCode.trim().toUpperCase() },
       });
       closeJoin();
+      setNotice("Request sent. You'll be able to open the room once its owner approves you.");
       await fetchRooms();
     } catch (err) {
       setJoinError(errorMessage(err, "Failed to join room"));
@@ -183,6 +197,18 @@ export default function RoomsPage() {
           </div>
         </div>
 
+        {notice && (
+          <div
+            role="status"
+            className="mt-8 flex items-start justify-between gap-4 rounded-xl border-2 border-ink bg-mint-light px-4 py-3 text-sm font-medium"
+          >
+            {notice}
+            <button onClick={() => setNotice(null)} className="text-ink-soft hover:text-ink" aria-label="Dismiss">
+              ✕
+            </button>
+          </div>
+        )}
+
         {error && (
           <div
             role="alert"
@@ -251,6 +277,7 @@ export default function RoomsPage() {
                 room={room}
                 onDelete={() => setRoomToDelete(room)}
                 onLeave={() => setRoomToLeave(room)}
+                onMembers={() => setMembersRoom(room)}
               />
             ))}
           </div>
@@ -258,7 +285,10 @@ export default function RoomsPage() {
       </main>
 
       <Modal open={isJoinOpen} onClose={closeJoin} title="Join a room">
-        <p className="mb-5 text-ink-soft">Paste the 8-character code the room owner shared with you.</p>
+        <p className="mb-5 text-ink-soft">
+          Paste the 8-character code the room owner shared with you. They’ll get a
+          request to approve.
+        </p>
         <form onSubmit={joinRoom} className="space-y-4">
           <input
             value={joinCode}
@@ -280,6 +310,14 @@ export default function RoomsPage() {
         </form>
       </Modal>
 
+      {membersRoom && (
+        <RoomMembers
+          room={membersRoom}
+          onClose={() => setMembersRoom(null)}
+          onChanged={fetchRooms}
+        />
+      )}
+
       <DeleteModal
         isOpen={!!roomToDelete}
         onClose={() => setRoomToDelete(null)}
@@ -300,11 +338,14 @@ function RoomCard({
   room,
   onDelete,
   onLeave,
+  onMembers,
 }: {
   room: Room;
   onDelete: () => void;
   onLeave: () => void;
+  onMembers: () => void;
 }) {
+  const isPending = !room.isOwner && room.status === "pending";
   const [copied, setCopied] = useState(false);
   const band = BANDS[room.id % BANDS.length];
   const date = new Date(room.isOwner ? room.createdAt : room.joinedAt).toLocaleDateString(
@@ -326,17 +367,36 @@ function RoomCard({
           <div className="min-w-0">
             <h3 className="truncate text-xl font-semibold">{room.name}</h3>
             <p className="mt-0.5 text-sm text-ink-faint">
-              {room.isOwner ? "Created" : "Joined"} {date}
+              {room.isOwner ? "Created" : isPending ? "Requested" : "Joined"} {date}
+              {room.isOwner && !!room.memberCount && (
+                <> · {room.memberCount} member{room.memberCount === 1 ? "" : "s"}</>
+              )}
             </p>
           </div>
           <span
             className={`shrink-0 rounded-full border-2 border-ink px-2.5 py-0.5 text-xs font-semibold ${
-              room.isOwner ? "bg-sun-light" : "bg-cobalt-light"
+              room.isOwner ? "bg-sun-light" : isPending ? "bg-paper-deep" : "bg-cobalt-light"
             }`}
           >
-            {room.isOwner ? "Owner" : "Member"}
+            {room.isOwner ? "Owner" : isPending ? "Pending" : "Member"}
           </span>
         </div>
+
+        {room.isOwner && !!room.pendingCount && (
+          <button
+            onClick={onMembers}
+            className="mt-4 flex items-center justify-between rounded-xl border-2 border-ink bg-sun px-3 py-2 text-left text-sm font-semibold shadow-hard-sm transition-transform hover:-translate-y-px"
+          >
+            {room.pendingCount} request{room.pendingCount === 1 ? "" : "s"} to join
+            <span aria-hidden>Review →</span>
+          </button>
+        )}
+
+        {isPending && (
+          <p className="mt-4 rounded-xl bg-paper-deep px-3 py-2 text-sm text-ink-soft">
+            Waiting for the owner to approve your request.
+          </p>
+        )}
 
         {room.isOwner && room.shareCode && (
           <button
@@ -361,16 +421,28 @@ function RoomCard({
 
         <div className="mt-auto flex items-center justify-between pt-5">
           <Link href={`/room/${room.id}`} className="btn-secondary py-2">
-            Open canvas →
+            {isPending ? "Waiting room →" : "Open canvas →"}
           </Link>
-          <button
-            onClick={room.isOwner ? onDelete : onLeave}
-            className="rounded-lg p-2 text-ink-faint transition-colors hover:bg-vermilion-light hover:text-vermilion-dark"
-            title={room.isOwner ? "Delete room" : "Leave room"}
-            aria-label={room.isOwner ? "Delete room" : "Leave room"}
-          >
-            {room.isOwner ? <Trash2 className="h-4 w-4" /> : <LogOut className="h-4 w-4" />}
-          </button>
+          <div className="flex items-center gap-1">
+            {room.isOwner && (
+              <button
+                onClick={onMembers}
+                className="rounded-lg p-2 text-ink-faint transition-colors hover:bg-cobalt-light hover:text-ink"
+                title="Members & requests"
+                aria-label="Members and requests"
+              >
+                <Users className="h-4 w-4" />
+              </button>
+            )}
+            <button
+              onClick={room.isOwner ? onDelete : onLeave}
+              className="rounded-lg p-2 text-ink-faint transition-colors hover:bg-vermilion-light hover:text-vermilion-dark"
+              title={room.isOwner ? "Delete room" : isPending ? "Cancel request" : "Leave room"}
+              aria-label={room.isOwner ? "Delete room" : isPending ? "Cancel request" : "Leave room"}
+            >
+              {room.isOwner ? <Trash2 className="h-4 w-4" /> : <LogOut className="h-4 w-4" />}
+            </button>
+          </div>
         </div>
       </div>
     </article>

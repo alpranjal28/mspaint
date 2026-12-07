@@ -17,6 +17,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Game } from "../draw/Game";
+import { JoinRequests, type JoinRequest } from "./JoinRequests";
 
 export enum Tools {
   Rect = "rect",
@@ -208,6 +209,8 @@ export default function Canvas({
   const [selectedTool, setSelectedTool] = useState<Tools>(Tools.Hand);
   const [game, setGame] = useState<Game>();
   const [isInteracting, setIsInteracting] = useState(false);
+  // Only the owner's connection ever receives these.
+  const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
   const [color, setColor] = useState(PALETTE[0]!.value);
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[0]!.value);
 
@@ -257,7 +260,12 @@ export default function Canvas({
         socket,
         selectedTool,
         () => setIsInteracting(true),
-        () => setIsInteracting(false)
+        () => setIsInteracting(false),
+        (event) => {
+          if (event.type === "join-requests") {
+            setJoinRequests(event.requests as JoinRequest[]);
+          }
+        }
       );
       setGame(g);
       return () => g.cleanup();
@@ -354,6 +362,14 @@ export default function Canvas({
           </span>
         </div>
       </div>
+
+      <JoinRequests
+        roomId={roomId}
+        requests={joinRequests}
+        onHandled={(userId) =>
+          setJoinRequests((rs) => rs.filter((r) => r.userId !== userId))
+        }
+      />
 
       {/* Hide scrollbars for tool bar on mobile */}
       <style>{`

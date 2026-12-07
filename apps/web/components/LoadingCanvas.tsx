@@ -1,7 +1,12 @@
 "use client";
 import { useEffect, useState } from "react";
 import { WS_BACKEND_URL } from "../config";
-import { ensureSession, redirectToAuth, useRequireAuth } from "../src/lib/auth";
+import {
+  authedRequest,
+  ensureSession,
+  redirectToAuth,
+  useRequireAuth,
+} from "../src/lib/auth";
 import Canvas from "./Canvas";
 
 const MESSAGES = [
@@ -15,7 +20,7 @@ const MESSAGES = [
   "laying out the palette",
 ];
 
-type Phase = "connecting" | "open" | "failed" | "denied";
+type Phase = "connecting" | "waiting" | "open" | "failed" | "denied" | "removed";
 
 export default function LoadingCanvas({ roomId }: { roomId: number }) {
   const gate = useRequireAuth();
@@ -42,7 +47,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
 
       ws = new WebSocket(`${WS_BACKEND_URL}?token=${encodeURIComponent(token)}`);
       let opened = false;
-      let denied = false;
+      let ended = false; // denied or removed: don't show "lost connection"
       ws.onopen = () => {
         opened = true;
         ws!.send(JSON.stringify({ type: "subscribe", roomId }));
@@ -60,15 +65,24 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
         if (data.type === "subscribed") {
           setSocket(ws);
           setPhase("open");
+        } else if (data.type === "subscribe-pending") {
+          setPhase("waiting"); // stays connected; "subscribed" arrives on approval
         } else if (data.type === "subscribe-error") {
-          denied = true;
+          ended = true;
           setPhase("denied");
           ws!.close();
         }
       };
       ws.onerror = (e) => console.log("Websocket error:", e);
-      ws.onclose = () => {
-        if (cancelled || denied) return;
+      ws.onclose = (e) => {
+        if (cancelled || ended) return;
+        if (e.code === 4003) {
+          // The owner removed us (or deleted the room) mid-session.
+          ended = true;
+          setSocket(null);
+          setPhase("removed");
+          return;
+        }
         setSocket(null);
         setPhase("failed");
         if (!opened) console.log("WS closed before opening for room", roomId);
@@ -85,7 +99,45 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
 
   return (
     <div className="bg-dots-dark grid h-screen place-items-center px-6 text-white">
-      {phase === "denied" ? (
+      {phase === "waiting" ? (
+        <div className="max-w-sm text-center" role="status" aria-live="polite">
+          <span className="mx-auto mb-6 block h-3 w-3 animate-ping rounded-full bg-sun" />
+          <p className="font-display text-5xl">Knock, knock.</p>
+          <p className="mt-3 text-white/60">
+            Your request to join is with the room’s owner. You’ll be let in
+            automatically as soon as they approve it.
+          </p>
+          <div className="mt-8 flex justify-center gap-3">
+            <a href="/room" className="btn border-white/30 text-white hover:bg-white/10">
+              Back to rooms
+            </a>
+            <button
+              onClick={async () => {
+                try {
+                  await authedRequest({ method: "POST", url: `/room/${roomId}/leave` });
+                } finally {
+                  window.location.href = "/room";
+                }
+              }}
+              className="btn border-white/30 text-white hover:bg-white/10"
+            >
+              Cancel request
+            </button>
+          </div>
+        </div>
+      ) : phase === "removed" ? (
+        <div className="max-w-sm text-center">
+          <p className="font-display text-5xl">You’ve been removed.</p>
+          <p className="mt-3 text-white/60">
+            The owner removed you from this room, or deleted it.
+          </p>
+          <div className="mt-8 flex justify-center">
+            <a href="/room" className="btn border-white bg-sun text-ink hover:bg-white">
+              Back to rooms
+            </a>
+          </div>
+        </div>
+      ) : phase === "denied" ? (
         <div className="max-w-sm text-center">
           <p className="font-display text-5xl">Not your room (yet).</p>
           <p className="mt-3 text-white/60">

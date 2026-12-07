@@ -247,51 +247,63 @@ app.post("/room", middleware, async (req, res) => {
   }
 });
 
-// join another users created room using their room share code
+// Ask to join another user's room with its share code. The owner approves
+// or denies the request; until then the requester only sees a waiting screen.
+const DENY_COOLDOWN_MS = 10 * 60 * 1000;
+
 app.post("/room/join", middleware, async (req, res) => {
   try {
-    const { code }: { code: string } = req.body;
+    const code = String(req.body?.code ?? "").trim().toUpperCase();
     if (!code) {
       res.status(400).json({ message: "Share code is required" });
       return;
     }
 
     const userId = req.user.userId;
-
     const room = await prismaClient.room.findUnique({
       where: { shareCode: code },
     });
-
     if (!room) {
-      res.status(404).json({ message: "Room not found" });
+      res.status(404).json({ message: "No room with that code" });
+      return;
+    }
+    if (room.adminId === userId) {
+      res.status(400).json({ message: "That's your own room" });
       return;
     }
 
-    // Check if user is already a participant
-    const alreadyParticipant = await prismaClient.roomParticipant.findUnique({
-      where: {
-        userId_roomId: {
-          userId,
-          roomId: room.id,
-        },
-      },
+    const existing = await prismaClient.roomParticipant.findUnique({
+      where: { userId_roomId: { userId, roomId: room.id } },
     });
-
-    if (alreadyParticipant) {
-      res.status(400).json({ message: "Already joined this room" });
+    if (existing?.status === "approved") {
+      res.status(400).json({ message: "You're already in this room" });
+      return;
+    }
+    if (existing?.status === "pending") {
+      res.json({ message: "Request already sent", roomId: room.id, status: "pending" });
+      return;
+    }
+    if (
+      existing?.status === "denied" &&
+      existing.deniedAt &&
+      Date.now() - existing.deniedAt.getTime() < DENY_COOLDOWN_MS
+    ) {
+      res.status(429).json({
+        message: "The owner declined your request. Try again in a few minutes.",
+      });
       return;
     }
 
-    // add current user to the rooms participant list
-    await prismaClient.roomParticipant.create({
-      data: {
-        userId,
-        roomId: room.id,
-      },
+    // New request, or a fresh one after the cooldown.
+    await prismaClient.roomParticipant.upsert({
+      where: { userId_roomId: { userId, roomId: room.id } },
+      create: { userId, roomId: room.id, status: "pending" },
+      update: { status: "pending", deniedAt: null, joinedAt: new Date() },
     });
 
-    res.json({ message: "Joined room successfully", roomId: room.id });
+    res.json({ message: "Request sent", roomId: room.id, status: "pending" });
   } catch (error) {
+    console.error("Join room error:", error);
     res.status(500).json({ message: "Failed to join room" });
   }
 });
@@ -301,42 +313,29 @@ app.get("/rooms", middleware, async (req, res) => {
   try {
     const userId = req.user.userId;
 
-    // Get rooms where user is admin
     const ownedRooms = await prismaClient.room.findMany({
-      where: {
-        adminId: userId,
-      },
+      where: { adminId: userId },
       select: {
         id: true,
         slug: true,
         shareCode: true,
         createdAt: true,
+        participants: { select: { status: true } },
       },
-      orderBy: {
-        createdAt: "desc",
-      },
+      orderBy: { createdAt: "desc" },
     });
 
-    // Get rooms where user is a participant (you'll need to implement this based on your schema)
-    const participatingRooms = await prismaClient.room.findMany({
-      where: {
-        participants: {
-          some: {
-            userId: userId,
-          },
-        },
-      },
+    // Rooms the user joined, or asked to join and is waiting on.
+    const memberships = await prismaClient.roomParticipant.findMany({
+      where: { userId, status: { in: ["approved", "pending"] } },
       select: {
-        id: true,
-        slug: true,
-        createdAt: true,
+        status: true,
+        joinedAt: true,
+        room: { select: { id: true, slug: true } },
       },
-      orderBy: {
-        createdAt: "desc",
-      },
+      orderBy: { joinedAt: "desc" },
     });
 
-    // Combine and format rooms
     const rooms = [
       ...ownedRooms.map((room: (typeof ownedRooms)[0]) => ({
         id: room.id,
@@ -344,12 +343,15 @@ app.get("/rooms", middleware, async (req, res) => {
         shareCode: room.shareCode || null,
         createdAt: room.createdAt.toISOString(),
         isOwner: true,
+        pendingCount: room.participants.filter((p: { status: string }) => p.status === "pending").length,
+        memberCount: room.participants.filter((p: { status: string }) => p.status === "approved").length,
       })),
-      ...participatingRooms.map((room: (typeof participatingRooms)[0]) => ({
-        id: room.id,
-        name: room.slug,
-        joinedAt: room.createdAt.toISOString(),
+      ...memberships.map((m: (typeof memberships)[0]) => ({
+        id: m.room.id,
+        name: m.room.slug,
+        joinedAt: m.joinedAt.toISOString(),
         isOwner: false,
+        status: m.status,
       })),
     ];
 
@@ -374,7 +376,10 @@ app.get("/room/:roomId", middleware, async (req, res) => {
     const hasAccess = await prismaClient.room.findFirst({
       where: {
         id: roomId,
-        OR: [{ adminId: userId }, { participants: { some: { userId } } }],
+        OR: [
+          { adminId: userId },
+          { participants: { some: { userId, status: "approved" } } },
+        ],
       },
     });
 
@@ -478,7 +483,7 @@ app.post("/room/:roomId/leave", middleware, async (req, res) => {
       },
     });
 
-    if (!participant) {
+    if (!participant || participant.status === "denied") {
       res.status(404).json({ message: "You are not a member of this room" });
       return;
     }
@@ -500,6 +505,121 @@ app.post("/room/:roomId/leave", middleware, async (req, res) => {
   }
 });
 
+// --- Owner: members, join requests, share code ---
+
+// Resolves the room id when the caller owns it; otherwise answers and returns null.
+async function requireOwnedRoom(req: express.Request, res: express.Response) {
+  const roomId = Number(req.params.roomId);
+  if (!Number.isInteger(roomId)) {
+    res.status(400).json({ message: "Invalid room ID" });
+    return null;
+  }
+  const room = await prismaClient.room.findFirst({
+    where: { id: roomId, adminId: req.user.userId },
+    select: { id: true },
+  });
+  if (!room) {
+    res.status(404).json({ message: "Room not found or you don't own it" });
+    return null;
+  }
+  return roomId;
+}
+
+app.get("/room/:roomId/members", middleware, async (req, res) => {
+  try {
+    const roomId = await requireOwnedRoom(req, res);
+    if (roomId === null) return;
+    const participants = await prismaClient.roomParticipant.findMany({
+      where: { roomId, status: { in: ["approved", "pending"] } },
+      select: {
+        userId: true,
+        status: true,
+        joinedAt: true,
+        user: { select: { username: true } },
+      },
+      orderBy: { joinedAt: "asc" },
+    });
+    res.json({
+      members: participants.map((p: (typeof participants)[0]) => ({
+        userId: p.userId,
+        username: p.user.username,
+        status: p.status,
+        since: p.joinedAt.toISOString(),
+      })),
+    });
+  } catch (error) {
+    console.error("List members error:", error);
+    res.status(500).json({ message: "Failed to load members" });
+  }
+});
+
+// Approve or deny a pending request.
+app.post("/room/:roomId/requests/:userId/:decision", middleware, async (req, res) => {
+  try {
+    const roomId = await requireOwnedRoom(req, res);
+    if (roomId === null) return;
+    const decision = req.params.decision;
+    if (decision !== "approve" && decision !== "deny") {
+      res.status(400).json({ message: "Decision must be approve or deny" });
+      return;
+    }
+    const result = await prismaClient.roomParticipant.updateMany({
+      where: { roomId, userId: req.params.userId, status: "pending" },
+      data:
+        decision === "approve"
+          ? { status: "approved", joinedAt: new Date() }
+          : { status: "denied", deniedAt: new Date() },
+    });
+    if (result.count === 0) {
+      res.status(404).json({ message: "No pending request from that user" });
+      return;
+    }
+    res.json({ message: decision === "approve" ? "Approved" : "Denied" });
+  } catch (error) {
+    console.error("Request decision error:", error);
+    res.status(500).json({ message: "Failed to update request" });
+  }
+});
+
+// Remove an approved member. The live server drops their connection on its
+// next membership check (every couple of seconds).
+app.delete("/room/:roomId/members/:userId", middleware, async (req, res) => {
+  try {
+    const roomId = await requireOwnedRoom(req, res);
+    if (roomId === null) return;
+    const result = await prismaClient.roomParticipant.deleteMany({
+      where: { roomId, userId: req.params.userId, status: "approved" },
+    });
+    if (result.count === 0) {
+      res.status(404).json({ message: "That user isn't a member" });
+      return;
+    }
+    res.json({ message: "Removed" });
+  } catch (error) {
+    console.error("Remove member error:", error);
+    res.status(500).json({ message: "Failed to remove member" });
+  }
+});
+
+// Issue a new share code; the old one stops working immediately.
+app.post("/room/:roomId/share-code/reset", middleware, async (req, res) => {
+  try {
+    const roomId = await requireOwnedRoom(req, res);
+    if (roomId === null) return;
+    let shareCode: string;
+    while (true) {
+      shareCode = generateShareCode();
+      const taken = await prismaClient.room.findUnique({ where: { shareCode } });
+      if (!taken) break;
+    }
+    await prismaClient.room.update({ where: { id: roomId }, data: { shareCode } });
+    res.json({ shareCode });
+  } catch (error) {
+    console.error("Reset share code error:", error);
+    res.status(500).json({ message: "Failed to reset share code" });
+  }
+});
+
 app.get("/chats/:slug", middleware, async (req, res) => {
   try {
     const slug = req.params.slug;
@@ -510,7 +630,10 @@ app.get("/chats/:slug", middleware, async (req, res) => {
     const room = await prismaClient.room.findFirst({
       where: {
         slug,
-        OR: [{ adminId: userId }, { participants: { some: { userId } } }],
+        OR: [
+          { adminId: userId },
+          { participants: { some: { userId, status: "approved" } } },
+        ],
       },
       select: { id: true, slug: true },
     });

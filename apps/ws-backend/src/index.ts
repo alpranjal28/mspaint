@@ -31,17 +31,131 @@ function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
   });
 }
 
-// Same rule as the HTTP API's GET /room/:roomId: owner or joined participant.
-async function canAccessRoom(userId: string, roomId: number) {
-  const room = await prismaClient.room.findFirst({
-    where: {
-      id: roomId,
-      OR: [{ adminId: userId }, { participants: { some: { userId } } }],
+// Same rule as the HTTP API: the owner, or a participant the owner approved.
+// "pending" = asked to join and waiting for the owner.
+async function roomAccess(
+  userId: string,
+  roomId: number
+): Promise<"approved" | "pending" | null> {
+  const room = await prismaClient.room.findUnique({
+    where: { id: roomId },
+    select: {
+      adminId: true,
+      participants: { where: { userId }, select: { status: true } },
     },
-    select: { id: true },
   });
-  return room !== null;
+  if (!room) return null;
+  if (room.adminId === userId) return "approved";
+  const status = room.participants[0]?.status;
+  return status === "approved" || status === "pending" ? status : null;
 }
+
+function send(ws: WebSocket, payload: object) {
+  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+}
+
+// Connections sitting on the "waiting for the owner" screen, per room.
+const waitingMap = new Map<number, Set<WebSocket>>();
+
+function admit(ws: WebSocket, roomId: number) {
+  const user = userMap.get(ws);
+  if (!user) return;
+  if (!roomMap.has(roomId)) roomMap.set(roomId, new Set());
+  roomMap.get(roomId)!.add(ws);
+  user.rooms.add(roomId);
+  send(ws, { type: "subscribed", roomId });
+  lastRequestsSent.delete(roomId); // owner may have just arrived: resend requests
+}
+
+// --- Membership sync ---
+// The HTTP API records approvals, denials and removals in the database. Every
+// couple of seconds this applies them to live connections: admit approved
+// requesters, drop removed members, and push pending requests to the owner.
+// (Polling the shared DB keeps the two servers decoupled; no extra infra.)
+const MEMBERSHIP_SYNC_MS = 2_000;
+const lastRequestsSent = new Map<number, string>();
+
+async function syncMemberships() {
+  const roomIds = [...new Set([...roomMap.keys(), ...waitingMap.keys()])].filter(
+    (id) => (roomMap.get(id)?.size ?? 0) + (waitingMap.get(id)?.size ?? 0) > 0
+  );
+  if (!roomIds.length) return;
+
+  const rooms = await prismaClient.room.findMany({
+    where: { id: { in: roomIds } },
+    select: {
+      id: true,
+      adminId: true,
+      participants: {
+        where: { status: { in: ["approved", "pending"] } },
+        select: {
+          userId: true,
+          status: true,
+          joinedAt: true,
+          user: { select: { username: true } },
+        },
+        orderBy: { joinedAt: "asc" },
+      },
+    },
+  });
+  const byId = new Map(rooms.map((r) => [r.id, r]));
+
+  for (const roomId of roomIds) {
+    const room = byId.get(roomId); // undefined = room was deleted
+    const approved = new Set<string>(
+      room
+        ? [room.adminId, ...room.participants.filter((p) => p.status === "approved").map((p) => p.userId)]
+        : []
+    );
+    const pending = room ? room.participants.filter((p) => p.status === "pending") : [];
+
+    // Removed members (or a deleted room): cut the live connection.
+    for (const ws of [...(roomMap.get(roomId) ?? [])]) {
+      const user = userMap.get(ws);
+      if (!user || approved.has(user.userId)) continue;
+      announceLeave(ws, roomId);
+      roomMap.get(roomId)?.delete(ws);
+      user.rooms.delete(roomId);
+      send(ws, { type: "access-revoked", roomId });
+      ws.close(4003, "access revoked");
+    }
+
+    // Waiting requesters: let them in once approved, turn them away if denied.
+    for (const ws of [...(waitingMap.get(roomId) ?? [])]) {
+      const user = userMap.get(ws);
+      if (!user) continue;
+      if (approved.has(user.userId)) {
+        waitingMap.get(roomId)?.delete(ws);
+        admit(ws, roomId);
+      } else if (!pending.some((p) => p.userId === user.userId)) {
+        waitingMap.get(roomId)?.delete(ws);
+        send(ws, { type: "subscribe-error", roomId, message: "The owner declined your request" });
+      }
+    }
+
+    // Live join requests for the owner (only sent when the list changes).
+    if (room) {
+      const requests = pending.map((p) => ({
+        userId: p.userId,
+        username: p.user.username,
+        requestedAt: p.joinedAt.toISOString(),
+      }));
+      const signature = JSON.stringify(requests);
+      if (lastRequestsSent.get(roomId) !== signature) {
+        lastRequestsSent.set(roomId, signature);
+        roomMap.get(roomId)?.forEach((ws) => {
+          if (userMap.get(ws)?.userId === room.adminId) {
+            send(ws, { type: "join-requests", roomId, requests });
+          }
+        });
+      }
+    }
+  }
+}
+
+setInterval(() => {
+  syncMemberships().catch((e) => console.error("membership sync failed", e));
+}, MEMBERSHIP_SYNC_MS);
 
 function announceLeave(ws: WebSocket, roomId: number) {
   const user = userMap.get(ws);
@@ -105,7 +219,17 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     if (parsedData.type === "subscribe") {
       const roomId = Number(parsedData.roomId);
       // Joining a live session needs the same access as reading the room.
-      if (!Number.isInteger(roomId) || !(await canAccessRoom(userId, roomId))) {
+      const access = Number.isInteger(roomId)
+        ? await roomAccess(userId, roomId)
+        : null;
+      if (access === "pending") {
+        // Hold the connection; syncMemberships admits it once approved.
+        if (!waitingMap.has(roomId)) waitingMap.set(roomId, new Set());
+        waitingMap.get(roomId)!.add(ws);
+        send(ws, { type: "subscribe-pending", roomId });
+        return;
+      }
+      if (access !== "approved") {
         ws.send(
           JSON.stringify({
             type: "subscribe-error",
@@ -116,18 +240,13 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         console.log("User", userId, "denied subscribe to room", roomId);
         return;
       }
-      if (!roomMap.has(roomId)) roomMap.set(roomId, new Set());
-      // Avoid duplicate subscriptions
-      if (!connection.rooms.has(roomId)) {
-        roomMap.get(roomId)!.add(ws);
-        connection.rooms.add(roomId);
-      }
-      ws.send(JSON.stringify({ type: "subscribed", roomId }));
+      admit(ws, roomId);
       console.log("User", userId, "subscribed to room", roomId);
       return;
     }
     if (parsedData.type === "unsubscribe") {
       const roomId = Number(parsedData.roomId);
+      waitingMap.get(roomId)?.delete(ws);
       if (!connection.rooms.has(roomId)) return;
       announceLeave(ws, roomId);
       roomMap.get(roomId)?.delete(ws);
@@ -323,6 +442,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         announceLeave(ws, roomId);
         roomMap.get(roomId)?.delete(ws);
       });
+      waitingMap.forEach((set) => set.delete(ws));
       userMap.delete(ws);
     }
     console.log("User", userId, "disconnected and cleaned up.");

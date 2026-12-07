@@ -45,6 +45,10 @@ model RoomParticipant {
   roomId   Int
   joinedAt DateTime @default(now())
   role     String   @default("member") // Can be "member" or "moderator"
+  // "pending" (asked to join with the share code), "approved", or "denied".
+  // Defaults to approved so members from before approvals keep their access.
+  status   String    @default("approved")
+  deniedAt DateTime? // start of the re-request cooldown after a denial
   user     User     @relation(fields: [userId], references: [id])
   room     Room     @relation(fields: [roomId], references: [id])
 
