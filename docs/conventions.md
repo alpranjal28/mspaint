@@ -15,6 +15,7 @@ Turborepo with pnpm 8.15.6.
 | `packages/db-config` | Prisma schema, migrations, local Postgres `compose.yml` |
 | `packages/common` | Zod schemas shared by the frontend and backend |
 | `packages/backend-common` | JWT sign and verify, shared by both servers |
+| `e2e` | Playwright end-to-end tests, run against the local stack |
 
 Inside `apps/web`:
 
@@ -304,6 +305,55 @@ These were all real holes once, so keep them closed:
 - Turborepo runs in strict env mode, which **drops undeclared env vars**. Any
   runtime variable a server reads must be listed in `globalPassThroughEnv` in
   `turbo.json`, otherwise it is silently `undefined` under `turbo run`.
+
+## Testing (`e2e/`)
+
+End-to-end tests with Playwright, run against the stack from `pnpm dev:local`.
+They don't start servers themselves; a global setup stops the run with a
+clear message if web, the HTTP API or Postgres isn't up.
+
+```sh
+pnpm dev:local                              # in another terminal
+npx playwright install chromium             # once per machine (run inside e2e/)
+pnpm test:e2e                               # everything, 3 workers, ~30s
+pnpm test:e2e tests/canvas/text.spec.ts     # one file; any Playwright flag works
+pnpm test:e2e --ui                          # watch and debug
+```
+
+- `tests/api/`: HTTP and WebSocket behaviour without a browser: tokens
+  (`auth`), join approval and removal (`approval`), and what an outsider
+  can't do (`isolation`).
+- `tests/canvas/`: one spec per canvas feature, each a single test whose
+  `test.step`s run in order.
+- `lib/api.ts`: `signup()`, `createRoom()`, `req()`, and `connect()` for a
+  WebSocket that records what it receives.
+- `lib/db.ts`: reads and writes the dev database via `docker exec psql`.
+  `storedShapes(roomId)` returns what's saved; `insertStoredShape()` saves
+  old-format data for back-compat tests.
+- `lib/canvas.ts`: `newCanvas(page, { toolLock, gridSnap })` makes an owner
+  and a room, signs the browser context in and opens the canvas. Other pages
+  in the same context (a "viewer" tab) are signed in too. Also `drag()`,
+  `stroke()`, `pixel()`, `button()`, `isPressed()`.
+
+**Rules for writing tests:**
+
+- Make your own accounts and rooms with the helpers. Every account uses the
+  `@e2e.mspaint.test` email domain, and global teardown deletes all of them
+  (with their rooms and shapes) after each run. Never point the tests at a
+  database you care about.
+- Saves are debounced on the server. Check the database with `expect.poll`,
+  not a single read, unless you're checking that something did **not**
+  happen.
+- On a fresh canvas, screen and world coordinates are the same, so you can
+  click where you drew. Hand panning and Re-center shift them (Re-center
+  also eases the zoom), so measure an offset after either.
+- Before checking pixels, call `parkPointer(page)`: your own live cursor is
+  drawn on the other user's canvas, and its label can sit on the pixel.
+- Pass `{ toolLock: true }` when a test draws several shapes in a row with
+  one tool. By default the app switches to Select after each shape.
+- The text editor takes focus just after it opens: wait about 100ms before
+  typing into it.
+- Finish canvas tests with `expect(errors).toEqual([])` from `trackErrors(page)`.
 
 ## Git
 

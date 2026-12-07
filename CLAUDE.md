@@ -18,6 +18,9 @@ a `ws` live server, and Prisma on Postgres, in a pnpm and Turborepo monorepo.
   `npx pnpm@8.15.6`.
 - Type-check with `pnpm check-types`. Build the web app with
   `NODE_ENV=production`.
+- End-to-end tests: `pnpm test:e2e`, with the stack running. Add or update
+  a spec in `e2e/tests/` for behaviour you change (see the Testing section
+  in `docs/conventions.md`).
 - Use design tokens only (`paper`, `ink`, `vermilion`, `sun`, `mint`,
   `cobalt`, `slate`) and the classes in `globals.css` (`btn-*`, `card`,
   `field`, `eyebrow`). Don't use raw colors.
