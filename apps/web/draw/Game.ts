@@ -237,6 +237,8 @@ export class Game {
   // State
   private current = { scale: 1, x: 0, y: 0 };
   private gridSnap = false;
+  /** Tool lock off: after one shape, hand over to Select with it selected. */
+  private toolLocked = false;
   private guides: Guide[] = [];
   private dragStartBox?: { minX: number; minY: number; maxX: number; maxY: number };
   private lastDots = "";
@@ -465,6 +467,29 @@ export class Game {
   };
 
   // --- Tool Management ---
+  public setToolLock(locked: boolean): void {
+    this.toolLocked = locked;
+  }
+
+  /**
+   * Called with each shape a drawing tool makes. Unless the tool is locked,
+   * one-shot tools (shapes, lines, text) switch to Select with the new shape
+   * selected, ready to move or resize. Pencil and highlighter stay on.
+   */
+  private finishedShape(payload: Payload) {
+    if (this.toolLocked) return;
+    const oneShot = [
+      Tools.Rect, Tools.RoundRect, Tools.Ellipse, Tools.Diamond, Tools.Triangle,
+      Tools.Line, Tools.Arrow, Tools.Text,
+    ].includes(this.selectedTool);
+    if (!oneShot) return;
+    this.selectedTool = Tools.Interact;
+    this.canvas.style.cursor = "crosshair";
+    this.selection.selectedShapes = [payload];
+    this.selection.selectedShape = payload;
+    this.onRoomEvent?.({ type: "tool", tool: Tools.Interact });
+  }
+
   public setTool(tool: Tools): void {
     if (this.editor) this.commitTextEditor();
     // Clear eraser state when switching tools
@@ -1375,8 +1400,11 @@ export class Game {
             this.originalPositions.set(shape.id, this.getShapePosition(shape));
           });
 
-          // Keep existing selection and just update drag state
+          // Keep existing selection and just update drag state. Mark it
+          // active too: a selection made without a click (a new shape handed
+          // over to Select, select-all, finished text) isn't yet.
           this.prepareDetach();
+          this.selection.active = true;
           this.selection.isDragging = true;
           this.selection.dragOffsetX = dragOffsetX;
           this.selection.dragOffsetY = dragOffsetY;
@@ -1749,6 +1777,7 @@ export class Game {
               })
             );
             this.tempShapes.push(payload);
+            this.finishedShape(payload);
           }
         }
         break;
@@ -2885,6 +2914,7 @@ export class Game {
       result = payload;
     }
 
+    if (result && this.selectedTool === Tools.Text) this.finishedShape(result);
     // With the select tool, leave it selected: ready to move or resize.
     if (result && this.selectedTool === Tools.Interact) {
       this.selection.selectedShapes = [result];

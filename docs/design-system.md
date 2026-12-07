@@ -229,6 +229,16 @@ attaches it, and onto empty canvas detaches it. Deleting a shape leaves its
 connectors where they are, and undoing the delete re-attaches them.
 Duplicating shapes together with a connector attaches the copy to the copies.
 
+### Tool lock
+
+- **Unlocked (the default):** after one shape, line, arrow or text, the
+  canvas switches to **Select** with the new shape selected, ready to move,
+  resize or restyle.
+- **Locked** (the padlock at the start of the toolbar, or `Q`): the tool
+  stays active for the next shape. The choice is remembered per browser.
+- Pencil, highlighter, eraser, laser and hand stay active either way,
+  because they're used in long runs.
+
 ### Snapping and guides
 
 - **The grid is the background dots.** They pan and zoom with the canvas,
@@ -342,6 +352,7 @@ active tool.
 | `K` | Laser pointer |
 | `R` `U` `O` `D` `G` | Rectangle, Rounded rectangle, Ellipse, Diamond, Triangle |
 | `E` | Eraser |
+| `Q` | Lock the tool (keep it active after each shape) |
 | `Ctrl/⌘+Z` | Undo |
 | `Ctrl/⌘+Shift+Z`, `Ctrl/⌘+Y` | Redo |
 | `Ctrl/⌘+A` | Select all |

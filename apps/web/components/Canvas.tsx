@@ -9,6 +9,8 @@ import {
   Hand,
   LocateFixed,
   Grid3x3,
+  Lock,
+  LockOpen,
   Minus,
   MousePointer2,
   Pencil,
@@ -174,6 +176,30 @@ function ToolButton({
     >
       <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
       {showLabel && <span className="hidden xl:inline">{def.label}</span>}
+    </button>
+  );
+}
+
+/** Keeps the drawing tool active instead of switching to Select after each shape. */
+function LockButton({ locked, onToggle }: { locked: boolean; onToggle: () => void }) {
+  const Icon = locked ? Lock : LockOpen;
+  return (
+    <button
+      type="button"
+      onClick={onToggle}
+      title={
+        locked
+          ? "Tool locked: it stays active after each shape (Q)"
+          : "Lock tool: keep drawing instead of switching to Select (Q)"
+      }
+      aria-label="Keep tool active"
+      aria-keyshortcuts="Q"
+      aria-pressed={locked}
+      className={`flex h-10 items-center rounded-xl px-2.5 transition-colors ${
+        locked ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
+      }`}
+    >
+      <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
     </button>
   );
 }
@@ -381,6 +407,18 @@ export default function Canvas({
   const [gridSnap, setGridSnap] = useState(
     () => typeof window !== "undefined" && localStorage.getItem("mspaint:grid-snap") === "1"
   );
+  const [toolLocked, setToolLocked] = useState(
+    () => typeof window !== "undefined" && localStorage.getItem("mspaint:tool-lock") === "1"
+  );
+  const toggleLock = () =>
+    setToolLocked((on) => {
+      localStorage.setItem("mspaint:tool-lock", on ? "0" : "1");
+      return !on;
+    });
+  useEffect(() => {
+    game?.setToolLock(toolLocked);
+  }, [game, toolLocked]);
+
   const toggleGrid = () =>
     setGridSnap((on) => {
       localStorage.setItem("mspaint:grid-snap", on ? "0" : "1");
@@ -402,6 +440,11 @@ export default function Canvas({
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key.toLowerCase() === "q") {
+        e.preventDefault();
+        toggleLock();
+        return;
+      }
       const tool = TOOL_BY_KEY.get(e.key.toLowerCase());
       if (tool) {
         e.preventDefault();
@@ -459,6 +502,8 @@ export default function Canvas({
         (event) => {
           if (event.type === "join-requests") {
             setJoinRequests(event.requests as JoinRequest[]);
+          } else if (event.type === "tool") {
+            setSelectedTool(event.tool as Tools);
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
           }
@@ -532,12 +577,18 @@ export default function Canvas({
 
       {/* Navigation tools: mobile (right edge) */}
       <div className={`fixed bottom-0 right-3 top-0 z-20 flex items-center transition-opacity duration-200 select-none sm:hidden ${fade}`}>
-        <div className={`${PANEL} flex-col`}>{NAV_TOOLS.map((d) => tool(d))}</div>
+        <div className={`${PANEL} flex-col`}>
+          <LockButton locked={toolLocked} onToggle={toggleLock} />
+          <Divider vertical />
+          {NAV_TOOLS.map((d) => tool(d))}
+        </div>
       </div>
 
       {/* Tools: desktop */}
       <div className={`fixed left-0 right-0 top-6 z-20 hidden justify-center transition-opacity duration-200 select-none sm:flex ${fade}`}>
         <div className={`${PANEL} scrollbar-hide max-w-[calc(100%-10rem)] overflow-x-auto`}>
+          <LockButton locked={toolLocked} onToggle={toggleLock} />
+          <Divider />
           {NAV_TOOLS.map((d) => tool(d, true))}
           <Divider />
           {DRAW_TOOLS.map((d) => tool(d, true))}
