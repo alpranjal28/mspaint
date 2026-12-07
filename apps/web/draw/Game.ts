@@ -41,6 +41,27 @@ interface SelectionState {
 const SELECTION_RGB = "124, 156, 255";
 const selectionColor = (alpha: number) => `rgba(${SELECTION_RGB}, ${alpha})`;
 
+// Live cursors of other people in the room.
+interface RemoteCursor {
+  x: number; // world coordinates
+  y: number;
+  username: string;
+  color: string;
+  lastSeen: number;
+}
+const CURSOR_SEND_INTERVAL_MS = 40; // ~25 updates/s per person
+const CURSOR_STALE_MS = 30_000; // safety net if a leave message is missed
+const CURSOR_COLORS = [
+  "#FF6B6B", "#FFA94D", "#FCC419", "#51CF66",
+  "#22B8CF", "#4DABF7", "#9775FA", "#F06595",
+];
+// Stable per user, so someone keeps their color across reloads.
+function cursorColor(userId: string) {
+  let h = 0;
+  for (const ch of userId) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return CURSOR_COLORS[Math.abs(h) % CURSOR_COLORS.length]!;
+}
+
 export class Game {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -78,6 +99,11 @@ export class Game {
   private history: Action[] = [];
   private redoStack: Action[] = [];
   private maxHistorySize = 50;
+  private cursors = new Map<string, RemoteCursor>(); // keyed by connection id
+  private pendingCursor?: { x: number; y: number };
+  private cursorTimer?: number;
+  private lastCursorSent = 0;
+  private cursorPurge?: number;
   /** Style applied to new shapes (and to the selection when it changes). */
   private style: ShapeStyle = { color: "#FFFFFF", strokeWidth: 2 };
 
@@ -126,7 +152,18 @@ export class Game {
   private initSocket() {
     this.socket.onmessage = (e) => {
       const data = JSON.parse(e.data);
-      if (data.type === "broadcasted") {
+      if (data.type === "cursor") {
+        this.cursors.set(data.connId, {
+          x: data.x,
+          y: data.y,
+          username: data.username,
+          color: cursorColor(data.userId),
+          lastSeen: Date.now(),
+        });
+        this.render();
+      } else if (data.type === "cursor-leave") {
+        if (this.cursors.delete(data.connId)) this.render();
+      } else if (data.type === "broadcasted") {
         try {
           const message = JSON.parse(data.message);
           this.handleSocketMessage(message);
@@ -182,7 +219,16 @@ export class Game {
     this.canvas.addEventListener("mousemove", this.onMouseMove);
     this.canvas.addEventListener("mouseup", this.onMouseUp);
     this.canvas.addEventListener("wheel", this.onWheel);
+    this.canvas.addEventListener("mouseleave", this.onMouseLeave);
     document.addEventListener("keydown", this.onKeyDown);
+    this.cursorPurge = window.setInterval(() => {
+      const cutoff = Date.now() - CURSOR_STALE_MS;
+      let removed = false;
+      for (const [id, c] of this.cursors) {
+        if (c.lastSeen < cutoff) removed = this.cursors.delete(id) || removed;
+      }
+      if (removed) this.render();
+    }, 5_000);
     // Touch support
     this.canvas.addEventListener("touchstart", this.onTouchStart, {
       passive: false,
@@ -1039,6 +1085,7 @@ export class Game {
     window.mouseY = e.clientY;
 
     const pos = this.getMousePos(e);
+    this.queueCursor(pos);
 
     if (this.selectedTool === Tools.Hand && this.canvasDrag.active) {
       this.canvas.style.cursor = "grabbing";
@@ -1246,6 +1293,92 @@ export class Game {
         break;
     }
   };
+
+  // --- Live cursors (sent throttled; relayed by the server, never stored) ---
+  private sendRaw(message: object) {
+    if (this.socket.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify(message));
+    }
+  }
+
+  private queueCursor(pos: { x: number; y: number }) {
+    this.pendingCursor = pos;
+    const wait =
+      CURSOR_SEND_INTERVAL_MS - (performance.now() - this.lastCursorSent);
+    if (wait <= 0) this.flushCursor();
+    else if (this.cursorTimer === undefined) {
+      // Trailing send so the final resting position always arrives.
+      this.cursorTimer = window.setTimeout(() => this.flushCursor(), wait);
+    }
+  }
+
+  private flushCursor() {
+    if (this.cursorTimer !== undefined) {
+      clearTimeout(this.cursorTimer);
+      this.cursorTimer = undefined;
+    }
+    const pos = this.pendingCursor;
+    if (!pos) return;
+    this.pendingCursor = undefined;
+    this.lastCursorSent = performance.now();
+    this.sendRaw({ type: "cursor", roomId: this.roomId, x: pos.x, y: pos.y });
+  }
+
+  private onMouseLeave = () => {
+    if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
+    this.cursorTimer = undefined;
+    this.pendingCursor = undefined;
+    this.sendRaw({ type: "cursor-leave", roomId: this.roomId });
+  };
+
+  /** Pointer + name tag for each collaborator, drawn in screen space. */
+  private drawRemoteCursors() {
+    if (!this.cursors.size) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
+    ctx.lineJoin = "round";
+    ctx.font = "600 12px system-ui, sans-serif";
+    ctx.textBaseline = "middle";
+    ctx.textAlign = "left";
+    for (const c of this.cursors.values()) {
+      const x = c.x * this.current.scale + this.current.x;
+      const y = c.y * this.current.scale + this.current.y;
+      if (x < -50 || y < -50 || x > this.canvas.width + 50 || y > this.canvas.height + 50)
+        continue;
+
+      // Arrow pointer, tip at (x, y)
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x, y + 17);
+      ctx.lineTo(x + 4.5, y + 12.5);
+      ctx.lineTo(x + 8, y + 19.5);
+      ctx.lineTo(x + 10.5, y + 18.5);
+      ctx.lineTo(x + 7, y + 11.5);
+      ctx.lineTo(x + 12.5, y + 11.5);
+      ctx.closePath();
+      ctx.fillStyle = c.color;
+      ctx.fill();
+      ctx.strokeStyle = "#1B1A1F";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Name tag
+      const label = c.username;
+      const w = ctx.measureText(label).width + 12;
+      const lx = x + 12;
+      const ly = y + 18;
+      ctx.beginPath();
+      ctx.roundRect(lx, ly, w, 20, 6);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#1B1A1F";
+      ctx.fillText(label, lx + 6, ly + 10.5);
+    }
+    ctx.restore();
+  }
 
   // --- Event Handlers ---
   private onWheel = (e: WheelEvent) => {
@@ -1686,6 +1819,7 @@ export class Game {
       this.ctx.strokeRect(marquee.x, marquee.y, marquee.width, marquee.height);
     }
     this.shapeBoundingBox();
+    this.drawRemoteCursors();
   }
 
   // --- Keyboard Events ---
@@ -2251,7 +2385,10 @@ export class Game {
     this.canvas.removeEventListener("mousemove", this.onMouseMove);
     this.canvas.removeEventListener("mouseup", this.onMouseUp);
     this.canvas.removeEventListener("wheel", this.onWheel);
+    this.canvas.removeEventListener("mouseleave", this.onMouseLeave);
     document.removeEventListener("keydown", this.onKeyDown);
+    clearInterval(this.cursorPurge);
+    if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
     // Remove touch events
     this.canvas.removeEventListener("touchstart", this.onTouchStart);
     this.canvas.removeEventListener("touchmove", this.onTouchMove);

@@ -4,12 +4,37 @@ import WebSocket, { WebSocketServer } from "ws";
 import { verifiedUser } from "@repo/backend-common/config";
 import { prismaClient } from "@repo/db-config";
 import { IncomingMessage } from "http";
+import { randomUUID } from "crypto";
 
 const wss = new WebSocketServer({ port: 8080, host: "0.0.0.0" });
 
 // Efficient room/user management
 const roomMap = new Map<number, Set<WebSocket>>();
-const userMap = new Map<WebSocket, { userId: string; rooms: Set<number> }>();
+const userMap = new Map<
+  WebSocket,
+  {
+    userId: string;
+    rooms: Set<number>;
+    // Per-connection id, so one user in two tabs shows two cursors.
+    connId: string;
+    username: string;
+  }
+>();
+
+// Send to everyone in a room except the sender. Nothing here is persisted.
+function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
+  const data = JSON.stringify(payload);
+  roomMap.get(roomId)?.forEach((client) => {
+    if (client !== sender && client.readyState === WebSocket.OPEN) {
+      client.send(data);
+    }
+  });
+}
+
+function announceLeave(ws: WebSocket, roomId: number) {
+  const user = userMap.get(ws);
+  if (user) relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });
+}
 
 // Debounce timers and latest move messages per shape id
 // moveDebounceTimers: stores a timer for each shape's move action
@@ -40,7 +65,20 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
   }
 
   console.log("User", userId, "connected");
-  userMap.set(ws, { userId, rooms: new Set() });
+  const connection = {
+    userId,
+    rooms: new Set<number>(),
+    connId: randomUUID(),
+    username: "Someone",
+  };
+  userMap.set(ws, connection);
+  // Name for the cursor label; cursors work (as "Someone") until it resolves.
+  prismaClient.user
+    .findUnique({ where: { id: userId }, select: { username: true } })
+    .then((u) => {
+      if (u) connection.username = u.username;
+    })
+    .catch((e) => console.log("username lookup failed", e));
 
   ws.on("message", async (message) => {
     const parsedData = JSON.parse(message as unknown as string);
@@ -61,9 +99,30 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     }
     if (parsedData.type === "unsubscribe") {
       const roomId = Number(parsedData.roomId);
+      announceLeave(ws, roomId);
       roomMap.get(roomId)?.delete(ws);
       userMap.get(ws)!.rooms.delete(roomId);
       console.log("User", userId, "unsubscribed from room", roomId);
+      return;
+    }
+
+    // --- Live cursors: relayed only, never stored ---
+    if (parsedData.type === "cursor" || parsedData.type === "cursor-leave") {
+      const roomId = Number(parsedData.roomId);
+      // Only relay into rooms this connection actually subscribed to.
+      if (!connection.rooms.has(roomId)) return;
+      if (parsedData.type === "cursor-leave") return announceLeave(ws, roomId);
+      const x = Number(parsedData.x);
+      const y = Number(parsedData.y);
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+      relayToRoom(roomId, ws, {
+        type: "cursor",
+        connId: connection.connId,
+        userId,
+        username: connection.username,
+        x,
+        y,
+      });
       return;
     }
 
@@ -216,7 +275,10 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     // Remove user from all rooms
     const user = userMap.get(ws);
     if (user) {
-      user.rooms.forEach((roomId) => roomMap.get(roomId)?.delete(ws));
+      user.rooms.forEach((roomId) => {
+        announceLeave(ws, roomId);
+        roomMap.get(roomId)?.delete(ws);
+      });
       userMap.delete(ws);
     }
     console.log("User", userId, "disconnected and cleaned up.");
