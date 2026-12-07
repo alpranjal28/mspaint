@@ -18,7 +18,7 @@
     
     "db:up": "docker compose -f packages/db-config/compose.yml up -d --wait",
     "db:down": "docker compose -f packages/db-config/compose.yml stop",
-    "dev:local": "docker compose -f packages/db-config/compose.yml up -d --wait && cd packages/db-config && npx prisma migrate deploy && cd ../.. && NODE_ENV=development turbo run dev --filter=!docs",
+    "dev:local": "node scripts/ensure-dev-env.mjs && set -a && . ./.env.dev && set +a && docker compose -f packages/db-config/compose.yml up -d --wait && cd packages/db-config && npx prisma migrate deploy && cd ../.. && NODE_ENV=development turbo run dev --filter=!docs",
 
     "db:generate": "cd packages/db-config && npx prisma generate && cd ../..",
     "db:migrate": "cd packages/db-config && npx prisma migrate dev && cd ../..",

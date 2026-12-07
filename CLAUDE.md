@@ -29,3 +29,5 @@ a `ws` live server, and Prisma on Postgres, in a pnpm and Turborepo monorepo.
   stored shapes.
 - Migrations must be additive with defaults.
 - Don't delete `apps/web/.next` while the dev server is running.
+- New server env vars go in `globalPassThroughEnv` in `turbo.json`, because
+  strict mode drops anything undeclared.

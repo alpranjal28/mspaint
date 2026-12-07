@@ -38,6 +38,9 @@ pnpm db:down     # stop the database (data persists in volume mspaint_postgres)
   other projects' Postgres on 5432 and 5433.
 - `packages/db-config/.env` holds
   `DATABASE_URL=postgresql://mspaint:mspaint@localhost:5434/mspaint`.
+- The first `pnpm dev:local` writes `.env.dev` (gitignored) with a random
+  `JWT_SECRET` and loads it for both servers. Delete the file to rotate the
+  secret, which signs everyone out.
 - If `pnpm` isn't on PATH, use `npx pnpm@8.15.6 …`.
 
 Gotchas:
@@ -261,10 +264,17 @@ These were all real holes once, so keep them closed:
   socket's verified user.
 - Validate and type-check every WS field before use.
 
-Known open items:
+### Tokens
 
-- `JWT_SECRET` falls back to `"secretcode"`. Production must set it.
-- Refresh tokens are currently accepted as access tokens.
+- `JWT_SECRET` is required, at least 32 characters, and the same for both
+  servers. They refuse to start without it, and there is no fallback.
+- Tokens are HS256 only and carry a `typ` claim:
+  - `verifyAccessToken`: API requests and WebSocket connections.
+  - `verifyRefreshToken`: `/refresh-token` only.
+  - Never verify a token without saying which kind you expect.
+- Turborepo runs in strict env mode, which **drops undeclared env vars**. Any
+  runtime variable a server reads must be listed in `globalPassThroughEnv` in
+  `turbo.json`, otherwise it is silently `undefined` under `turbo run`.
 
 ## Git
 

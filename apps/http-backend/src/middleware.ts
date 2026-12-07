@@ -1,5 +1,5 @@
 import { NextFunction, Request, Response } from "express";
-import { verifyToken } from "@repo/backend-common/config";
+import { verifyAccessToken } from "@repo/backend-common/config";
 import { prismaClient } from "@repo/db-config";
 
 declare global {
@@ -24,7 +24,7 @@ export async function middleware(
 
   let payload: any;
   try {
-    payload = verifyToken(token);
+    payload = verifyAccessToken(token);
   } catch (error) {
     res.status(401).json({ message: "Invalid token" });
     return;

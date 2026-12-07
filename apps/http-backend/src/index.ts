@@ -5,7 +5,7 @@ import {
   hashPassword,
   checkPassword,
   issueRefreshToken,
-  verifyToken,
+  verifyRefreshToken,
 } from "@repo/backend-common/config";
 import {
   CreateUserSchema,
@@ -160,7 +160,7 @@ app.post("/refresh-token", async (req, res) => {
     // Verify the refresh token
     let payload: any;
     try {
-      payload = verifyToken(refreshToken); // Use your JWT verify function
+      payload = verifyRefreshToken(refreshToken);
     } catch (err) {
       res.status(401).json({ message: "Invalid refresh token" });
       return;
