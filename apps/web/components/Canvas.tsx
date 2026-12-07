@@ -97,7 +97,7 @@ const FILLS: { name: string; value: FillStyle }[] = [
   { name: "No fill", value: "none" },
   { name: "Solid fill", value: "solid" },
   { name: "Hatched fill", value: "hatch" },
-  { name: "Scribbled fill", value: "scribble" },
+  { name: "Rough fill", value: "rough" },
 ];
 
 /** A small preview of a fill style: outline in `color`, interior in `fillColor`. */
@@ -123,14 +123,15 @@ function FillSwatch({
       className="relative h-5 w-5 overflow-hidden rounded-[5px] border-2"
       style={{ borderColor: color, ...background }}
     >
-      {fill === "scribble" && (
+      {(fill === "rough" || fill === "scribble") && (
         <svg viewBox="0 0 16 16" className="absolute inset-0 h-full w-full" aria-hidden>
+          {/* Doubled, slightly bowed slanted strokes: a sketched hachure. */}
           <path
-            d="M-2 6 Q1 1 4 -2 Q3 6 -2 12 Q4 7 10 -2 Q8 8 2 18 Q9 9 16 2 Q14 11 9 18 Q14 14 18 10"
+            d="M-2 7 Q3 2.5 7 -2 M-1.5 8 Q3.5 3 7.5 -1.5 M-2 14 Q6 7 14 -2 M-1 14.8 Q6.5 7.5 14.5 -1 M4 18 Q11 11 18 4 M4.8 18.4 Q11.5 11.5 18.5 4.6"
             fill="none"
             stroke={fillColor}
-            strokeWidth="1.4"
-            strokeLinejoin="round"
+            strokeWidth="1"
+            strokeLinecap="round"
           />
         </svg>
       )}

@@ -76,7 +76,7 @@ function solidFillColor(color: string): string {
 }
 
 /**
- * Small seeded PRNG (mulberry32). Scribble fills are seeded by shape id so
+ * Small seeded PRNG (mulberry32). Rough fills are seeded by shape id so
  * every client, and every frame, draws the same wobble.
  */
 function seededRandom(seed: string): () => number {
@@ -89,6 +89,9 @@ function seededRandom(seed: string): () => number {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
 }
+
+// --- Freehand ---
+const FREEHAND_MIN_STEP = 2; // screen px between recorded pencil points
 
 // --- Highlighter ---
 // A pencil stroke drawn wide and see-through. One stroke() per mark, so where
@@ -1552,7 +1555,12 @@ export class Game {
       this.drawing.lastX = pos.x;
       this.drawing.lastY = pos.y;
       if (this.isFreehand()) {
-        this.pencilPoints.push({ x: pos.x, y: pos.y });
+        // Skip points closer than ~2 screen px: they're hand jitter, and
+        // they'd only make the stroke bigger to store and send.
+        const last = this.pencilPoints[this.pencilPoints.length - 1];
+        const min = FREEHAND_MIN_STEP / this.current.scale;
+        if (!last || Math.hypot(pos.x - last.x, pos.y - last.y) >= min)
+          this.pencilPoints.push({ x: pos.x, y: pos.y });
       }
       this.render();
     }
@@ -2164,11 +2172,7 @@ export class Game {
             // The halo (fill: false) stays at full strength.
             if (shape.highlight && opts.fill !== false)
               this.ctx.globalAlpha *= HIGHLIGHT_ALPHA;
-            this.ctx.beginPath();
-            this.ctx.moveTo(shape.points[0]!.x, shape.points[0]!.y);
-            shape.points.forEach((point) => {
-              this.ctx.lineTo(point.x, point.y);
-            });
+            this.traceFreehand(shape.points);
             this.ctx.stroke();
             this.ctx.restore();
           }
@@ -2185,6 +2189,46 @@ export class Game {
         }
       }
     }
+  }
+
+  /**
+   * A smooth path through freehand points: each point becomes the control
+   * point of a curve between the midpoints on either side of it. Applies to
+   * every stroke, old ones included; the stored points don't change.
+   */
+  private traceFreehand(pts: Point[]) {
+    const ctx = this.ctx;
+    ctx.beginPath();
+    const first = pts[0]!;
+    ctx.moveTo(first.x, first.y);
+    if (pts.length < 3) {
+      // One point draws a dot (round cap); two, a straight segment.
+      const last = pts[pts.length - 1]!;
+      ctx.lineTo(last.x, last.y);
+      return;
+    }
+    const last = pts[pts.length - 1]!;
+    // A stroke that ends where it began is a loop: smooth across the join
+    // too, so it has no corner there.
+    if (Math.hypot(last.x - first.x, last.y - first.y) <= 3 / this.current.scale) {
+      const ring = pts.slice(0, -1);
+      const n = ring.length;
+      const mid = (a: Point, b: Point) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      const start = mid(ring[n - 1]!, ring[0]!);
+      ctx.moveTo(start.x, start.y);
+      for (let i = 0; i < n; i++) {
+        const m = mid(ring[i]!, ring[(i + 1) % n]!);
+        ctx.quadraticCurveTo(ring[i]!.x, ring[i]!.y, m.x, m.y);
+      }
+      ctx.closePath();
+      return;
+    }
+    for (let i = 1; i < pts.length - 1; i++) {
+      const p = pts[i]!;
+      const next = pts[i + 1]!;
+      ctx.quadraticCurveTo(p.x, p.y, (p.x + next.x) / 2, (p.y + next.y) / 2);
+    }
+    ctx.lineTo(last.x, last.y);
   }
 
   /** Puts a rect-family or ellipse outline in the current path. */
@@ -2218,11 +2262,11 @@ export class Game {
     if (fill === "solid") {
       ctx.fillStyle = solidFillColor(base);
       ctx.fill();
-    } else if (fill === "scribble") {
+    } else if (fill === "rough" || fill === "scribble") {
       const b = this.getShapeBoundingBox(payload);
       if (b) {
         ctx.clip();
-        this.drawScribble(b, payload.id, base, strokeWidth);
+        this.drawRough(b, payload.id, base, strokeWidth);
       }
     } else {
       // Hatch: diagonal strokes clipped to the shape, spaced by stroke width.
@@ -2245,11 +2289,11 @@ export class Game {
   }
 
   /**
-   * Two quick pen passes zig-zagging across the box at slightly different
-   * slants, with jittered turns and bowed strokes, so the lines cross the way
-   * a fast scribble does. Turns fall outside the box and are clipped away.
+   * Hand-drawn hachure: parallel slanted pen lines, each a little bowed and
+   * uneven in spacing, drawn twice with a small offset like a quick sketch.
+   * Seeded by shape id, so it's the same on every client and every frame.
    */
-  private drawScribble(
+  private drawRough(
     b: { minX: number; minY: number; maxX: number; maxY: number },
     seed: string,
     color: string,
@@ -2259,37 +2303,33 @@ export class Game {
     const rand = seededRandom(seed);
     const cx = (b.minX + b.maxX) / 2;
     const cy = (b.minY + b.maxY) / 2;
-    // Half the diagonal, plus margin so the turns land outside the shape.
-    const r = Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 + 12;
-    const gap = Math.max(9, strokeWidth * 4.5);
-    const jitter = gap * 0.6;
-    const base = -Math.PI / 4 + (rand() - 0.5) * 0.3;
+    // Half the diagonal: rotated lines this long cover the whole box.
+    const r = Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 + 4;
+    const gap = Math.max(8, strokeWidth * 4);
+    const wobble = Math.max(1, strokeWidth * 0.6); // how far a pass strays
 
     ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(-0.72 + (rand() - 0.5) * 0.12); // about -41deg, like a right hand
     ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(1, strokeWidth * 0.45);
-    ctx.lineJoin = "round";
+    ctx.lineWidth = Math.max(1, strokeWidth * 0.5);
     ctx.lineCap = "round";
-    for (const tilt of [0, 0.3 + rand() * 0.2]) {
-      ctx.save();
-      ctx.translate(cx, cy);
-      ctx.rotate(base + tilt);
-      ctx.beginPath();
-      let px = -r;
-      let py = -r;
-      ctx.moveTo(px, py);
-      for (let i = 1; px < r; i++) {
-        const x = -r + i * gap + (rand() - 0.5) * jitter;
-        const y = (i % 2 ? r : -r) + (rand() - 0.5) * r * 0.3;
-        // Bow each stroke sideways, like a quick hand movement.
-        const bow = (rand() - 0.5) * gap * 1.6;
-        ctx.quadraticCurveTo((px + x) / 2 + bow, (py + y) / 2, x, y);
-        px = x;
-        py = y;
+    ctx.beginPath();
+    for (let y = -r + gap / 2; y < r; y += gap) {
+      const base = y + (rand() - 0.5) * gap * 0.3;
+      for (let pass = 0; pass < 2; pass++) {
+        const j = () => (rand() - 0.5) * wobble * 2;
+        const x0 = -r + j() * 3;
+        const x1 = r + j() * 3;
+        const y0 = base + j();
+        const y1 = base + j();
+        // A slight sideways bow, as a hand-drawn line never stays straight.
+        const bow = (rand() - 0.5) * Math.min(gap * 0.6, r * 0.04 + wobble);
+        ctx.moveTo(x0, y0);
+        ctx.quadraticCurveTo((x0 + x1) / 2 + j(), (y0 + y1) / 2 + bow, x1, y1);
       }
-      ctx.stroke();
-      ctx.restore();
     }
+    ctx.stroke();
     ctx.restore();
   }
 

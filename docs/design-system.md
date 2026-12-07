@@ -229,6 +229,16 @@ attaches it, and onto empty canvas detaches it. Deleting a shape leaves its
 connectors where they are, and undoing the delete re-attaches them.
 Duplicating shapes together with a connector attaches the copy to the copies.
 
+### Pencil smoothing
+
+Freehand strokes (pencil and highlighter) are drawn as curves through the
+midpoints between recorded points, not as straight segments. This happens
+when drawing, so strokes saved before it are smoothed too, and stored points
+never change. A stroke that ends within 3px of where it started is drawn as a
+closed loop, with no corner at the join. While drawing, a point closer than 2
+screen px to the previous one isn't recorded (`FREEHAND_MIN_STEP`): that's
+hand jitter, and it only makes strokes bigger.
+
 ### Highlighter
 
 A pencil mark drawn wide and see-through: `strokeWidth × 3 + 10` wide (16, 22
@@ -256,7 +266,7 @@ shapes and for selected ones.
 | None (default) | Outline only. Only the edge is clickable. |
 | Solid | The fill colour mixed 35% into the canvas colour: opaque but darker than an outline of the same colour, so the edge still reads. |
 | Hatch | Diagonal strokes in the fill colour, half the stroke width, clipped to the shape. Spacing grows with stroke width. |
-| Scribble | Two loose zig-zag pen passes in the fill colour, crossing at slightly different slants, with jittered, bowed strokes. Seeded by shape id, so it looks the same on every client and every frame (it changes only when the shape is resized). |
+| Rough | Hand-drawn hachure in the fill colour: parallel lines at about −41°, unevenly spaced and slightly bowed, each drawn twice with a small offset. Seeded by shape id, so it looks the same on every client and every frame (it changes only when the shape is resized). Shapes saved with the retired `scribble` fill draw as Rough. |
 
 Shapes filled before fill colours existed have no `fillColor`, and their fill
 follows the stroke colour.

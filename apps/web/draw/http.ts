@@ -76,8 +76,12 @@ export interface Payload {
   timestamp: number;
 }
 
-/** Older clients draw an unknown fill ("scribble") as hatch. */
-export type FillStyle = "none" | "solid" | "hatch" | "scribble";
+/**
+ * "rough" is a hand-drawn hachure. "scribble" was its predecessor: still read
+ * from stored shapes and drawn as rough, but no longer offered. Older clients
+ * draw an unknown fill as hatch.
+ */
+export type FillStyle = "none" | "solid" | "hatch" | "rough" | "scribble";
 
 export interface ShapeStyle {
   color: string;
