@@ -28,7 +28,7 @@ interface PencilProps {
   type: "pencil";
   points: { x: number; y: number }[];
 }
-interface TextProps {
+export interface TextProps {
   type: "text";
   x: number;
   y: number;
@@ -92,7 +92,19 @@ export interface StyleAction {
   oldStyle: ShapeStyle;
   newStyle: ShapeStyle;
 }
-export type Action = DrawAction | EraseAction | MoveAction | StyleAction;
+/** Whole-shape snapshot: resizes and text edits change more than position. */
+export interface UpdateAction {
+  type: "update";
+  payload: Payload;
+  before: Shapes;
+  after: Shapes;
+}
+export type Action =
+  | DrawAction
+  | EraseAction
+  | MoveAction
+  | StyleAction
+  | UpdateAction;
 
 
 export default async function getExistingShapes(

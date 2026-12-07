@@ -227,6 +227,18 @@ render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`).
 - Each cursor is drawn as a pointer and a username tag in that color.
 - Cursors are sent at most every 40ms. A cursor silent for 30s is dropped.
 
+### Text
+
+- Text is edited in a real `<textarea>` placed exactly over the canvas text.
+  It uses the same font (the page's Inter), size, line height (`1.25×`) and
+  baseline, so nothing moves when editing starts or ends. The canvas skips
+  drawing the shape while it is being edited.
+- New text is 24px on screen at the current zoom. Resize it with the selection
+  handles. Text always scales uniformly, so a selection that contains text
+  keeps its proportions.
+- Clicking away, `Esc` or switching tools saves the text. Saving empty text
+  deletes the shape. Both can be undone.
+
 ### Keyboard
 
 | Key | Action |
@@ -237,7 +249,10 @@ render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`).
 | `Ctrl/⌘+A` | Select all |
 | `Ctrl/⌘+D` | Duplicate |
 | `Delete` / `Backspace` | Delete selection |
-| `Esc` | Clear selection / cancel |
+| `Esc` | Clear selection / cancel; finishes text while typing |
+| `Enter` (one text selected) / double-click text | Edit the text |
+| Double-click empty canvas (Select tool) | New text |
+| `Ctrl/⌘+Enter` while typing | Finish text (`Enter` alone is a new line) |
 
 Shortcuts are ignored while typing in an input or text box. New shortcuts must
 not shadow browser essentials (`Ctrl+R`, `Ctrl+L`, `Ctrl+T`, and so on).

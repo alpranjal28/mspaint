@@ -94,7 +94,10 @@ read `localStorage` or call the API with raw axios outside of it.
 - Every user-visible change goes through `render()`. If a handler changes
   state, it must end in a render, otherwise the UI looks stuck (the marquee bug).
 - Undo history records the **inverse** of each action (draw, erase, move,
-  style). A new action type needs both undo and redo.
+  style, update). A new action type needs both undo and redo.
+- `update` stores before and after snapshots of the whole shape. Use it for
+  anything that changes more than position, such as a resize or a text edit.
+  Don't record a history entry for a change that did nothing.
 
 ## Data model: the shape `Payload`
 

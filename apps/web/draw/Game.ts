@@ -5,6 +5,7 @@ import getExistingShapes, {
   Action,
   ShapeStyle,
   LEGACY_STYLE,
+  TextProps,
 } from "./http";
 
 // Extend Window interface to store mouse position
@@ -34,6 +35,23 @@ interface SelectionState {
     maxX: number;
     maxY: number;
   };
+}
+
+// Text: line height as a multiple of font size, default on-screen size for new
+// text, and the smallest size a resize may shrink it to.
+const TEXT_LINE_HEIGHT = 1.25;
+const TEXT_DEFAULT_SIZE = 24; // screen px; stored in world units (÷ zoom)
+const TEXT_MIN_SIZE = 4;
+
+interface TextEditor {
+  el: HTMLTextAreaElement;
+  x: number; // world coordinates of the top-left of the first line box
+  y: number;
+  fontSize: number;
+  color: string;
+  /** Set when editing an existing shape; it is hidden on canvas meanwhile. */
+  shapeId?: string;
+  before?: Shapes;
 }
 
 // One accent for everything selection-related (halo, marquee, bounding box,
@@ -71,7 +89,8 @@ export class Game {
   selectedTool: Tools;
   private resizeObserver: ResizeObserver;
   private canvasDrag = { active: false, startX: 0, startY: 0 };
-  private textArea: HTMLTextAreaElement | null = null;
+  private editor: TextEditor | null = null;
+  private fontFamily = "sans-serif";
   private originalShapes = new Map<string, Payload>();
 
   // State
@@ -124,6 +143,11 @@ export class Game {
     this.roomId = roomId;
     this.resizeObserver = new ResizeObserver(this.handleResize);
     this.resizeObserver.observe(canvas);
+    // Canvas text uses the app's sans font, so the editing textarea and the
+    // drawn text match exactly.
+    const family = getComputedStyle(canvas).fontFamily;
+    if (family) this.fontFamily = family;
+    document.fonts?.ready.then(() => this.render());
     this.init();
     this.initSocket();
     this.initEvents();
@@ -224,6 +248,7 @@ export class Game {
     this.canvas.addEventListener("mouseup", this.onMouseUp);
     this.canvas.addEventListener("wheel", this.onWheel);
     this.canvas.addEventListener("mouseleave", this.onMouseLeave);
+    this.canvas.addEventListener("dblclick", this.onDoubleClick);
     document.addEventListener("keydown", this.onKeyDown);
     this.cursorPurge = window.setInterval(() => {
       const cutoff = Date.now() - CURSOR_STALE_MS;
@@ -257,9 +282,7 @@ export class Game {
 
   // --- Tool Management ---
   public setTool(tool: Tools): void {
-    if (this.selectedTool === Tools.Text && this.textArea) {
-      this.finalizeTextInput();
-    }
+    if (this.editor) this.commitTextEditor();
     // Clear eraser state when switching tools
     if (this.selectedTool === Tools.Eraser && tool !== Tools.Eraser) {
       this.eraserState.active = false;
@@ -382,6 +405,18 @@ export class Game {
         const target = this.tempShapes.find((s) => s.id === action.payload.id);
         if (target) {
           this.applyStyleTo(target, isUndo ? action.oldStyle : action.newStyle);
+        }
+        break;
+      }
+      case "update": {
+        const target = this.tempShapes.find((s) => s.id === action.payload.id);
+        if (target) {
+          target.shape = JSON.parse(
+            JSON.stringify(isUndo ? action.before : action.after)
+          );
+          target.function = "move";
+          target.timestamp = Date.now();
+          this.sendShapeMessage(target);
         }
         break;
       }
@@ -541,14 +576,23 @@ export class Game {
       translateY = dy;
     }
 
-    if (handle.length === 2) {
-      if (e.shiftKey) {
-        const scale = Math.max(scaleX, scaleY);
-        scaleX = scale;
-        scaleY = scale;
-        if (handle.includes("w")) translateX = originalWidth * (1 - scale);
-        if (handle.includes("n")) translateY = originalHeight * (1 - scale);
-      }
+    // Text can only scale uniformly (it has one font size), so any selection
+    // containing text keeps its proportions; Shift does the same for corners.
+    const hasText = this.selection.selectedShapes.some(
+      (s) => s.shape?.type === "text"
+    );
+    if (hasText || (e.shiftKey && handle.length === 2)) {
+      let scale =
+        handle.length === 2
+          ? Math.max(scaleX, scaleY)
+          : handle === "e" || handle === "w"
+            ? scaleX
+            : scaleY;
+      scale = Math.max(scale, 0.05); // never flip or collapse
+      scaleX = scale;
+      scaleY = scale;
+      translateX = handle.includes("w") ? originalWidth * (1 - scale) : 0;
+      translateY = handle.includes("n") ? originalHeight * (1 - scale) : 0;
     }
 
     for (const originalShape of this.originalShapes.values()) {
@@ -627,7 +671,10 @@ export class Game {
             }
             break;
           case "text":
-            s.fontSize = (originalS as any).fontSize * Math.max(scaleX, scaleY);
+            s.fontSize = Math.max(
+              TEXT_MIN_SIZE,
+              (originalS as TextProps).fontSize * scaleX
+            );
             break;
         }
         shape.timestamp = Date.now();
@@ -734,12 +781,6 @@ export class Game {
 
     if (shape.shape.type === "rect") {
       ({ x, y, width, height } = shape.shape);
-    } else if (shape.shape.type === "text") {
-      const { x: textX, y: textY, text } = shape.shape;
-      x = textX;
-      y = textY;
-      width = this.ctx.measureText(text).width;
-      height = 20; // Assuming text height of 20px
     } else {
       return "";
     }
@@ -832,9 +873,9 @@ export class Game {
   private onMouseDown = (e: MouseEvent) => {
     const pos = this.getMousePos(e);
 
-    // If text tool is active and already have a textarea, finalize the current text
-    if (this.selectedTool === Tools.Text && this.textArea) {
-      this.finalizeTextInput();
+    // A click anywhere while typing just finishes the text.
+    if (this.editor) {
+      this.commitTextEditor();
       return;
     }
 
@@ -860,10 +901,14 @@ export class Game {
         this.render();
         break;
 
-      case Tools.Text:
-        this.createTextArea(pos.x, pos.y);
-        this.startInteracting();
+      case Tools.Text: {
+        // Clicking existing text edits it; anywhere else starts new text.
+        const hit = this.findTextAt(pos);
+        if (hit?.shape.type === "text") {
+          this.openTextEditor(hit.shape.x, hit.shape.y, hit);
+        } else this.openTextEditorAt(pos);
         break;
+      }
 
       case Tools.Interact:
         // Check if shift key is pressed for multi-select
@@ -1225,13 +1270,17 @@ export class Game {
           this.selection.isMultiSelect = false;
         } else if (this.selection.isResizing) {
           this.onStopInteracting();
+          // Snapshot the whole shape: a resize changes size, not just position.
           this.selection.selectedShapes.forEach((shape) => {
-            const originalShape = this.originalShapes.get(shape.id)!;
+            const original = this.originalShapes.get(shape.id);
+            if (!original) return;
+            const after = JSON.stringify(shape.shape);
+            if (after === JSON.stringify(original.shape)) return;
             this.addToHistory({
-              type: "move",
+              type: "update",
               payload: shape,
-              oldPosition: this.getShapePosition(originalShape),
-              newPosition: this.getShapePosition(shape),
+              before: original.shape,
+              after: JSON.parse(after),
             });
           });
           this.originalShapes.clear();
@@ -1244,6 +1293,9 @@ export class Game {
               y: 0,
             };
             const newPos = this.getShapePosition(shape);
+            // A click without movement (e.g. the first half of a double-click)
+            // is not a move.
+            if (oldPos.x === newPos.x && oldPos.y === newPos.y) return;
             this.addToHistory({
               type: "move",
               payload: shape,
@@ -1501,20 +1553,9 @@ export class Game {
         }
         return true;
       case "text": {
-        const text = shape.text || "";
-        const lines = text.split("\n");
-        const lineHeight = 24;
-        let maxWidth = 0;
-        lines.forEach((line: string) => {
-          const width = this.ctx.measureText(line).width;
-          maxWidth = Math.max(maxWidth, width);
-        });
-        const textHeight = lines.length * lineHeight;
+        const b = this.getShapeBoundingBox(payload)!;
         return (
-          shape.x >= startX &&
-          shape.x + maxWidth <= endX &&
-          shape.y >= startY &&
-          shape.y + textHeight <= endY
+          b.minX >= startX && b.maxX <= endX && b.minY >= startY && b.maxY <= endY
         );
       }
       default:
@@ -1555,14 +1596,6 @@ export class Game {
         return {
           type: "pencil",
           points: this.pencilPoints,
-        };
-      case Tools.Text:
-        return {
-          type: "text",
-          x: startX,
-          y: startY,
-          text: this.textArea?.value || "Sample Text",
-          fontSize: 24 / this.current.scale, // Initial font size based on zoom
         };
     }
     return null;
@@ -1615,29 +1648,16 @@ export class Game {
             this.ctx.stroke();
           }
           break;
-        case "text":
-          this.ctx.fontKerning = "auto";
-          this.ctx.font = "20px sans-serif";
-          this.ctx.textBaseline = "top";
+        case "text": {
+          const t = this.textLayout(shape);
+          this.ctx.font = this.textFont(t.fontSize);
+          this.ctx.textBaseline = "alphabetic";
           this.ctx.textAlign = "left";
-
-          // Handle multiline text
-          const text = shape.text || "";
-          const lines = text.split("\n");
-          const lineHeight = 24; // 24px line height
-
-          // Calculate max width for selection box
-          let maxWidth = 0;
-          lines.forEach((line) => {
-            const width = this.ctx.measureText(line).width;
-            maxWidth = Math.max(maxWidth, width);
-          });
-
-          // Draw each line of text
-          lines.forEach((line, index) => {
-            this.ctx.fillText(line, shape.x, shape.y + index * lineHeight);
+          t.lines.forEach((line, i) => {
+            this.ctx.fillText(line, shape.x, shape.y + i * t.lineHeight + t.baseline);
           });
           break;
+        }
       }
     }
   }
@@ -1695,7 +1715,6 @@ export class Game {
     this.ctx.save();
     this.ctx.globalAlpha = 1;
     if (payload.shape.type === "text") {
-      this.ctx.font = "20px sans-serif"; // same font drawShape measures with
       const b = this.getShapeBoundingBox(payload);
       if (b) {
         this.ctx.fillStyle = selectionColor(0.22);
@@ -1749,6 +1768,8 @@ export class Game {
     );
 
     this.tempShapes.forEach((tempShape) => {
+      // The textarea shows this text while it's being edited.
+      if (tempShape.id === this.editor?.shapeId) return;
       const style = this.styleOf(tempShape);
       const isMarkedForErasure = this.eraserState.shapesToErase.has(
         tempShape.id
@@ -1783,37 +1804,6 @@ export class Game {
       }
     }
 
-    // Draw current text input if active
-    if (this.textArea && this.selectedTool === Tools.Text) {
-      const x = parseFloat(this.textArea.dataset.x || "0");
-      const y = parseFloat(this.textArea.dataset.y || "0");
-      const text = this.textArea.value || "";
-      const lines = text.split("\n");
-      const lineHeight = 24; // 24px line height
-
-      this.ctx.fillStyle = this.style.color;
-      this.ctx.font = "20px sans-serif";
-      this.ctx.textBaseline = "top";
-      this.ctx.textAlign = "left";
-
-      // Draw each line of text
-      lines.forEach((line, index) => {
-        this.ctx.fillText(line, x, y + index * lineHeight);
-      });
-
-      // Draw blinking cursor at the end of the last line
-      const now = Date.now();
-      if (Math.floor(now / 500) % 2 === 0) {
-        const lastLine = lines[lines.length - 1] || "";
-        const lastLineWidth = this.ctx.measureText(lastLine).width;
-        const cursorY = y + (lines.length - 1) * lineHeight;
-        this.ctx.fillRect(x + lastLineWidth, cursorY, 1, 20);
-      }
-
-      // Request animation frame to keep cursor blinking
-      requestAnimationFrame(this.animate);
-    }
-
     // Drag-to-select box: faint tint with a crisp edge.
     if (marquee) {
       this.ctx.fillStyle = selectionColor(0.08);
@@ -1824,6 +1814,7 @@ export class Game {
     }
     this.shapeBoundingBox();
     this.drawRemoteCursors();
+    this.syncTextEditor(); // follow pan and zoom
   }
 
   // --- Keyboard Events ---
@@ -1859,133 +1850,232 @@ export class Game {
       if (!this.selection.selectedShapes.length) return;
       e.preventDefault();
       this.deleteSelected();
+    } else if (e.key === "Enter" && !mod) {
+      const [only, ...rest] = this.selection.selectedShapes;
+      if (this.selectedTool !== Tools.Interact || rest.length) return;
+      if (only?.shape.type !== "text") return;
+      e.preventDefault();
+      this.openTextEditor(only.shape.x, only.shape.y, only);
     } else if (e.key === "Escape") {
       this.clearSelection();
     }
   };
 
-  // --- Text Area Handling ---
-  private createTextArea(x: number, y: number): void {
-    // Remove any existing textarea
-    this.removeTextArea();
+  // --- Text editing ---
+  // A real, visible <textarea> sits exactly over the text, so the caret,
+  // selection, copy/paste, IME and native undo all just work. The canvas skips
+  // drawing the shape being edited until the textarea commits.
 
-    // Create a new textarea
-    this.textArea = document.createElement("textarea");
-    this.textArea.style.position = "fixed";
-
-    // Calculate position in screen coordinates
-    const rect = this.canvas.getBoundingClientRect();
-    const screenX = x * this.current.scale + this.current.x + rect.left;
-    const screenY = y * this.current.scale + this.current.y + rect.top;
-
-    // Set textarea styles - make it invisible but allow multiline input
-    this.textArea.style.left = `${screenX}px`;
-    this.textArea.style.top = `${screenY}px`;
-    this.textArea.style.opacity = "0";
-    this.textArea.style.pointerEvents = "auto";
-    this.textArea.style.width = "300px"; // Give it width for multiline support
-    this.textArea.style.height = "100px"; // Give it height for multiline support
-    this.textArea.style.zIndex = "9999";
-
-    // Adjust y position to center the text (subtract half of line height)
-    const adjustedY = y - 8; // Half of the 24px line height
-
-    // Store the world coordinates for later use
-    this.textArea.dataset.x = x.toString();
-    this.textArea.dataset.y = adjustedY.toString();
-
-    // Add event listeners
-    this.textArea.addEventListener("blur", this.handleTextAreaBlur);
-    this.textArea.addEventListener("keydown", this.handleTextAreaKeyDown);
-    this.textArea.addEventListener("input", this.handleTextAreaInput);
-
-    // Add to DOM and focus
-    document.body.appendChild(this.textArea);
-    setTimeout(() => this.textArea?.focus(), 0);
+  /** Lines, size and baseline of a text shape, measured in its own font. */
+  private textLayout(s: { text: string; fontSize: number }) {
+    const fontSize = s.fontSize > 0 ? s.fontSize : TEXT_DEFAULT_SIZE;
+    const lineHeight = fontSize * TEXT_LINE_HEIGHT;
+    const lines = (s.text || "").split("\n");
+    this.ctx.save();
+    this.ctx.font = this.textFont(fontSize);
+    let width = 0;
+    for (const line of lines) {
+      width = Math.max(width, this.ctx.measureText(line).width);
+    }
+    const m = this.ctx.measureText("Mg");
+    const ascent = m.fontBoundingBoxAscent || fontSize * 0.8;
+    const descent = m.fontBoundingBoxDescent || fontSize * 0.2;
+    this.ctx.restore();
+    // Where a DOM line box puts the baseline, so canvas and textarea line up.
+    const baseline = (lineHeight - (ascent + descent)) / 2 + ascent;
+    return {
+      lines,
+      fontSize,
+      lineHeight,
+      width,
+      height: lines.length * lineHeight,
+      baseline,
+    };
   }
 
-  private handleTextAreaBlur = (): void => {
-    // Finalize text input when clicking away
-    this.finalizeTextInput();
-  };
+  private textFont(size: number) {
+    return `${size}px ${this.fontFamily}`;
+  }
 
-  private handleTextAreaKeyDown = (e: KeyboardEvent): void => {
-    // Allow Enter for new lines (don't prevent default)
+  private findTextAt(pos: { x: number; y: number }): Payload | undefined {
+    for (let i = this.tempShapes.length - 1; i >= 0; i--) {
+      const shape = this.tempShapes[i]!;
+      if (shape.shape?.type === "text" && this.isPointInShape(pos, shape)) {
+        return shape;
+      }
+    }
+    return undefined;
+  }
 
-    // Cancel on Escape
-    if (e.key === "Escape") {
+  /** New text with its first line centred on the click. */
+  private openTextEditorAt(pos: { x: number; y: number }) {
+    const fontSize = TEXT_DEFAULT_SIZE / this.current.scale;
+    this.openTextEditor(pos.x, pos.y - (fontSize * TEXT_LINE_HEIGHT) / 2);
+  }
+
+  private openTextEditor(x: number, y: number, existing?: Payload) {
+    if (this.editor) this.commitTextEditor();
+    const shape =
+      existing?.shape.type === "text" ? (existing.shape as TextProps) : undefined;
+
+    const el = document.createElement("textarea");
+    el.value = shape?.text ?? "";
+    el.spellcheck = false;
+    el.wrap = "off";
+    el.setAttribute("aria-label", "Text");
+    el.setAttribute("autocapitalize", "off");
+    Object.assign(el.style, {
+      position: "fixed",
+      zIndex: "40",
+      margin: "0",
+      padding: "0",
+      border: "0",
+      // Replaces the app-wide focus ring: a faint frame in the selection color.
+      boxShadow: "none",
+      outline: `1px dashed ${selectionColor(0.6)}`,
+      outlineOffset: "4px",
+      borderRadius: "2px",
+      background: "transparent",
+      resize: "none",
+      overflow: "hidden",
+      whiteSpace: "pre",
+    });
+
+    this.editor = {
+      el,
+      x,
+      y,
+      fontSize:
+        shape && shape.fontSize > 0
+          ? shape.fontSize
+          : TEXT_DEFAULT_SIZE / this.current.scale,
+      color: existing ? this.styleOf(existing).color : this.style.color,
+      shapeId: existing?.id,
+      before: shape ? JSON.parse(JSON.stringify(shape)) : undefined,
+    };
+    // Hide the selection box while typing; it comes back on commit.
+    this.selection.selectedShapes = [];
+    this.selection.selectedShape = undefined;
+
+    el.addEventListener("input", this.onEditorInput);
+    el.addEventListener("keydown", this.onEditorKeyDown);
+    el.addEventListener("blur", this.onEditorBlur);
+    document.body.appendChild(el);
+    this.startInteracting();
+    this.render();
+    // After the click that opened it, or that click takes focus back.
+    setTimeout(() => {
+      if (this.editor?.el !== el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }, 0);
+  }
+
+  /** Keeps the textarea over the text through typing, pan and zoom. */
+  private syncTextEditor() {
+    const ed = this.editor;
+    if (!ed) return;
+    const rect = this.canvas.getBoundingClientRect();
+    const scale = this.current.scale;
+    const t = this.textLayout({ text: ed.el.value, fontSize: ed.fontSize });
+    const style = ed.el.style;
+    style.left = `${ed.x * scale + this.current.x + rect.left}px`;
+    style.top = `${ed.y * scale + this.current.y + rect.top}px`;
+    style.font = this.textFont(ed.fontSize * scale); // resets line-height
+    style.lineHeight = `${t.lineHeight * scale}px`;
+    style.color = ed.color;
+    style.caretColor = ed.color;
+    // Grow with the text; one spare em keeps the caret from clipping.
+    style.width = `${(t.width + ed.fontSize) * scale}px`;
+    style.height = `${t.height * scale}px`;
+  }
+
+  private onEditorInput = () => this.syncTextEditor();
+  private onEditorBlur = () => this.commitTextEditor();
+  private onEditorKeyDown = (e: KeyboardEvent) => {
+    e.stopPropagation(); // typing must not trigger tool or canvas shortcuts
+    if (e.isComposing) return;
+    // Enter is a new line; Esc or Ctrl/Cmd+Enter finishes (Ctrl+Z undoes).
+    if (e.key === "Escape" || (e.key === "Enter" && (e.ctrlKey || e.metaKey))) {
       e.preventDefault();
-      this.removeTextArea();
-      this.onStopInteracting();
-    }
-
-    // Stop propagation to prevent canvas shortcuts
-    e.stopPropagation();
-  };
-
-  private handleTextAreaInput = (): void => {
-    if (this.textArea) {
-      this.render();
+      this.commitTextEditor();
     }
   };
 
-  private finalizeTextInput(): void {
-    if (!this.textArea) return;
+  private detachTextEditor(): TextEditor | null {
+    const ed = this.editor;
+    if (!ed) return null;
+    this.editor = null; // first: removing a focused element fires blur
+    ed.el.removeEventListener("input", this.onEditorInput);
+    ed.el.removeEventListener("keydown", this.onEditorKeyDown);
+    ed.el.removeEventListener("blur", this.onEditorBlur);
+    ed.el.remove();
+    return ed;
+  }
 
-    const text = this.textArea.value;
-    if (text) {
-      const x = parseFloat(this.textArea.dataset.x || "0");
-      const y = parseFloat(this.textArea.dataset.y || "0");
+  private commitTextEditor(): void {
+    const ed = this.detachTextEditor();
+    if (!ed) return;
+    const text = ed.el.value.replace(/\s+$/, "");
+    let result: Payload | undefined;
 
-      // Create text shape
-      const shape: Shapes = {
-        type: "text",
-        x,
-        y,
-        text,
-        fontSize: 24 / this.current.scale, // Initial font size based on zoom
-      };
-
-      // Add to shapes
-      const id = `${Math.random() * 11}`;
+    if (ed.shapeId) {
+      // Gone if someone erased it meanwhile; then there is nothing to save.
+      const existing = this.tempShapes.find((s) => s.id === ed.shapeId);
+      if (existing?.shape.type === "text" && ed.before) {
+        if (!text.trim()) {
+          this.eraseShape(existing); // emptied text is deleted (undoable)
+        } else {
+          if (text !== existing.shape.text) {
+            existing.shape.text = text;
+            existing.function = "move"; // persists in place
+            existing.timestamp = Date.now();
+            this.sendShapeMessage(existing);
+            this.addToHistory({
+              type: "update",
+              payload: existing,
+              before: ed.before,
+              after: JSON.parse(JSON.stringify(existing.shape)),
+            });
+          }
+          result = existing;
+        }
+      }
+    } else if (text.trim()) {
       const payload: Payload = {
         function: "draw",
-        shape,
-        id,
+        id: `${Math.random() * 11}`,
+        shape: { type: "text", x: ed.x, y: ed.y, text, fontSize: ed.fontSize },
         ...this.style,
+        color: ed.color,
         timestamp: Date.now(),
       };
-
-      this.addToHistory({
-        type: "draw",
-        payload,
-      });
-
-      this.socket.send(
-        JSON.stringify({
-          type: "chat",
-          roomId: this.roomId,
-          message: JSON.stringify(payload),
-        })
-      );
-
       this.tempShapes.push(payload);
-      this.render();
+      this.sendShapeMessage(payload);
+      this.addToHistory({ type: "draw", payload });
+      result = payload;
     }
 
-    this.removeTextArea();
+    // With the select tool, leave it selected: ready to move or resize.
+    if (result && this.selectedTool === Tools.Interact) {
+      this.selection.selectedShapes = [result];
+      this.selection.selectedShape = result;
+    }
     this.onStopInteracting();
+    this.render();
   }
 
-  private removeTextArea(): void {
-    if (this.textArea) {
-      this.textArea.removeEventListener("blur", this.handleTextAreaBlur);
-      this.textArea.removeEventListener("keydown", this.handleTextAreaKeyDown);
-      this.textArea.removeEventListener("input", this.handleTextAreaInput);
-      document.body.removeChild(this.textArea);
-      this.textArea = null;
+  // Double-click: edit text, or start new text on empty canvas.
+  private onDoubleClick = (e: MouseEvent) => {
+    if (this.selectedTool !== Tools.Interact || this.editor) return;
+    const pos = this.getMousePos(e);
+    const hit = this.findTextAt(pos);
+    if (hit?.shape.type === "text") {
+      this.openTextEditor(hit.shape.x, hit.shape.y, hit);
+    } else if (!this.findShapeAtPosition(pos)) {
+      this.openTextEditorAt(pos);
     }
-  }
+  };
 
   // --- Helper Methods ---
   private getShapePosition(payload: Payload): { x: number; y: number } {
@@ -2118,20 +2208,12 @@ export class Game {
         return false;
       }
       case "text": {
-        const text = shape.text || "";
-        const lines = text.split("\n");
-        const lineHeight = 24;
-        let maxWidth = 0;
-        lines.forEach((line: string) => {
-          const width = this.ctx.measureText(line).width;
-          maxWidth = Math.max(maxWidth, width);
-        });
-        const textHeight = lines.length * lineHeight;
+        const b = this.getShapeBoundingBox(payload)!;
         return (
-          point.x >= shape.x &&
-          point.x <= shape.x + maxWidth &&
-          point.y >= shape.y &&
-          point.y <= shape.y + textHeight
+          point.x >= b.minX &&
+          point.x <= b.maxX &&
+          point.y >= b.minY &&
+          point.y <= b.maxY
         );
       }
     }
@@ -2180,22 +2262,10 @@ export class Game {
           maxY = Math.max(maxY, p.y);
         }
         return { minX, minY, maxX, maxY };
-      case "text":
-        const text = s.text || "";
-        const lines = text.split("\n");
-        const lineHeight = 24;
-        const textHeight = lines.length * lineHeight;
-        let maxWidth = 0;
-        lines.forEach((line: string) => {
-          const width = this.ctx.measureText(line).width;
-          maxWidth = Math.max(maxWidth, width);
-        });
-        return {
-          minX: s.x,
-          minY: s.y,
-          maxX: s.x + maxWidth,
-          maxY: s.y + textHeight,
-        };
+      case "text": {
+        const t = this.textLayout(s);
+        return { minX: s.x, minY: s.y, maxX: s.x + t.width, maxY: s.y + t.height };
+      }
       default:
         return null;
     }
@@ -2390,6 +2460,7 @@ export class Game {
     this.canvas.removeEventListener("mouseup", this.onMouseUp);
     this.canvas.removeEventListener("wheel", this.onWheel);
     this.canvas.removeEventListener("mouseleave", this.onMouseLeave);
+    this.canvas.removeEventListener("dblclick", this.onDoubleClick);
     document.removeEventListener("keydown", this.onKeyDown);
     clearInterval(this.cursorPurge);
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
@@ -2397,7 +2468,7 @@ export class Game {
     this.canvas.removeEventListener("touchstart", this.onTouchStart);
     this.canvas.removeEventListener("touchmove", this.onTouchMove);
     this.canvas.removeEventListener("touchend", this.onTouchEnd);
-    this.removeTextArea();
+    this.commitTextEditor(); // don't lose text typed right before leaving
   }
 
   public recenterCanvas() {
