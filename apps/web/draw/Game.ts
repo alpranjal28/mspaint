@@ -61,8 +61,8 @@ const SELECTION_RGB = "124, 156, 255";
 const selectionColor = (alpha: number) => `rgba(${SELECTION_RGB}, ${alpha})`;
 
 // --- Fill ---
-// "Solid" is the stroke colour mixed into the canvas colour: opaque (it covers
-// what's behind) yet darker than the outline, so the edge still reads.
+// "Solid" is the fill colour mixed into the canvas colour: opaque (it covers
+// what's behind) yet darker than an outline of the same colour, so edges read.
 const CANVAS_RGB = [0x17, 0x16, 0x1b];
 const SOLID_FILL_STRENGTH = 0.35;
 function solidFillColor(color: string): string {
@@ -73,6 +73,21 @@ function solidFillColor(color: string): string {
     Math.round(CANVAS_RGB[i]! + (c - CANVAS_RGB[i]!) * SOLID_FILL_STRENGTH)
   );
   return `rgb(${rgb.join(", ")})`;
+}
+
+/**
+ * Small seeded PRNG (mulberry32). Scribble fills are seeded by shape id so
+ * every client, and every frame, draws the same wobble.
+ */
+function seededRandom(seed: string): () => number {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
+  return () => {
+    h = (h + 0x6d2b79f5) | 0;
+    let t = Math.imul(h ^ (h >>> 15), 1 | h);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
 }
 
 // --- Geometry ---
@@ -209,7 +224,12 @@ export class Game {
   private lastCursorSent = 0;
   private cursorPurge?: number;
   /** Style applied to new shapes (and to the selection when it changes). */
-  private style: ShapeStyle = { color: "#FFFFFF", strokeWidth: 2, fill: "none" };
+  private style: ShapeStyle = {
+    color: "#FFFFFF",
+    strokeWidth: 2,
+    fill: "none",
+    fillColor: "#FFFFFF",
+  };
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -310,6 +330,8 @@ export class Game {
           if (message.strokeWidth !== undefined)
             existing.strokeWidth = message.strokeWidth;
           if (message.fill !== undefined) existing.fill = message.fill;
+          if (message.fillColor !== undefined)
+            existing.fillColor = message.fillColor;
         }
         break;
       case "un-erase":
@@ -511,24 +533,30 @@ export class Game {
 
   // --- Styling ---
   private styleOf(payload: Payload): ShapeStyle {
+    const color = payload.color ?? LEGACY_STYLE.color;
     return {
-      color: payload.color ?? LEGACY_STYLE.color,
+      color,
       strokeWidth: payload.strokeWidth ?? LEGACY_STYLE.strokeWidth,
       fill: payload.fill ?? LEGACY_STYLE.fill,
+      // Shapes filled before fill colours existed follow their stroke.
+      fillColor: payload.fillColor ?? color,
     };
   }
 
   /** The current style as stored on a new shape: fill only where it applies. */
   private styleFor(shape: Shapes): Partial<ShapeStyle> {
-    const { fill, ...stroke } = this.style;
-    return isFillable(shape) ? { ...stroke, fill } : stroke;
+    const { fill, fillColor, ...stroke } = this.style;
+    return isFillable(shape) ? { ...stroke, fill, fillColor } : stroke;
   }
 
   // Persists through the "move" path: the server stores the whole payload.
   private applyStyleTo(payload: Payload, style: ShapeStyle) {
     payload.color = style.color;
     payload.strokeWidth = style.strokeWidth;
-    if (isFillable(payload.shape)) payload.fill = style.fill;
+    if (isFillable(payload.shape)) {
+      payload.fill = style.fill;
+      payload.fillColor = style.fillColor;
+    }
     payload.timestamp = Date.now();
     payload.function = "move";
     this.sendShapeMessage(payload);
@@ -540,12 +568,20 @@ export class Game {
     for (const shape of this.selection.selectedShapes) {
       const oldStyle = this.styleOf(shape);
       const patch = { ...style };
-      if (!isFillable(shape.shape)) delete patch.fill; // lines, pencil, text
+      // Picking a fill colour for an unfilled shape fills it.
+      if (patch.fillColor && !patch.fill && oldStyle.fill === "none")
+        patch.fill = "solid";
+      if (!isFillable(shape.shape)) {
+        // lines, pencil, text
+        delete patch.fill;
+        delete patch.fillColor;
+      }
       const newStyle = { ...oldStyle, ...patch };
       if (
         oldStyle.color === newStyle.color &&
         oldStyle.strokeWidth === newStyle.strokeWidth &&
-        oldStyle.fill === newStyle.fill
+        oldStyle.fill === newStyle.fill &&
+        oldStyle.fillColor === newStyle.fillColor
       )
         continue;
       this.applyStyleTo(shape, newStyle);
@@ -1715,8 +1751,8 @@ export class Game {
   // --- Rendering ---
   /**
    * Draws one shape with the context's current stroke/fill settings.
-   * `color` is the fill colour source (it differs from the shape's own colour
-   * while the eraser marks it); `fill: false` draws the outline only (halo).
+   * `color` overrides the fill colour (the eraser marks shapes gray);
+   * `fill: false` draws the outline only (halo).
    */
   private drawShape(
     tempShape: Payload,
@@ -1793,15 +1829,21 @@ export class Game {
   }
 
   private fillShape(payload: Payload, colorOverride?: string) {
-    const { fill, color, strokeWidth } = this.styleOf(payload);
+    const { fill, fillColor, strokeWidth } = this.styleOf(payload);
     if (fill === "none" || !isFillable(payload.shape)) return;
     const ctx = this.ctx;
-    const base = colorOverride ?? color;
+    const base = colorOverride ?? fillColor;
     ctx.save();
     this.traceShape(payload.shape);
     if (fill === "solid") {
       ctx.fillStyle = solidFillColor(base);
       ctx.fill();
+    } else if (fill === "scribble") {
+      const b = this.getShapeBoundingBox(payload);
+      if (b) {
+        ctx.clip();
+        this.drawScribble(b, payload.id, base, strokeWidth);
+      }
     } else {
       // Hatch: diagonal strokes clipped to the shape, spaced by stroke width.
       const b = this.getShapeBoundingBox(payload);
@@ -1818,6 +1860,55 @@ export class Game {
         }
         ctx.stroke();
       }
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Two quick pen passes zig-zagging across the box at slightly different
+   * slants, with jittered turns and bowed strokes, so the lines cross the way
+   * a fast scribble does. Turns fall outside the box and are clipped away.
+   */
+  private drawScribble(
+    b: { minX: number; minY: number; maxX: number; maxY: number },
+    seed: string,
+    color: string,
+    strokeWidth: number
+  ) {
+    const ctx = this.ctx;
+    const rand = seededRandom(seed);
+    const cx = (b.minX + b.maxX) / 2;
+    const cy = (b.minY + b.maxY) / 2;
+    // Half the diagonal, plus margin so the turns land outside the shape.
+    const r = Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 + 12;
+    const gap = Math.max(9, strokeWidth * 4.5);
+    const jitter = gap * 0.6;
+    const base = -Math.PI / 4 + (rand() - 0.5) * 0.3;
+
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = Math.max(1, strokeWidth * 0.45);
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    for (const tilt of [0, 0.3 + rand() * 0.2]) {
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.rotate(base + tilt);
+      ctx.beginPath();
+      let px = -r;
+      let py = -r;
+      ctx.moveTo(px, py);
+      for (let i = 1; px < r; i++) {
+        const x = -r + i * gap + (rand() - 0.5) * jitter;
+        const y = (i % 2 ? r : -r) + (rand() - 0.5) * r * 0.3;
+        // Bow each stroke sideways, like a quick hand movement.
+        const bow = (rand() - 0.5) * gap * 1.6;
+        ctx.quadraticCurveTo((px + x) / 2 + bow, (py + y) / 2, x, y);
+        px = x;
+        py = y;
+      }
+      ctx.stroke();
+      ctx.restore();
     }
     ctx.restore();
   }
@@ -1943,7 +2034,7 @@ export class Game {
       this.ctx.fillStyle = color;
       this.ctx.globalAlpha = isMarkedForErasure ? 0.5 : 1;
 
-      this.drawShape(tempShape, { color });
+      this.drawShape(tempShape, isMarkedForErasure ? { color } : {});
       this.ctx.globalAlpha = 1; // Reset alpha
     });
 

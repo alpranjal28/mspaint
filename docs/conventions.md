@@ -113,7 +113,8 @@ interface Payload {
   shape: RectProps | EllipseProps | LineProps | PencilProps | TextProps;
   color?: string;                // optional: old rows lack it
   strokeWidth?: number;          // optional: old rows lack it
-  fill?: "none" | "solid" | "hatch"; // rect and ellipse only; missing = none
+  fill?: "none" | "solid" | "hatch" | "scribble"; // rect and ellipse only; missing = none
+  fillColor?: string;            // rect and ellipse only; missing = color
   timestamp: number;
 }
 ```

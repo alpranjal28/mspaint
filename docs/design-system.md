@@ -216,11 +216,22 @@ Rectangles (including rounded ones), ellipses, diamonds and triangles can be
 filled. The fill row appears in the style panel only for shape tools and the
 Select tool.
 
+The line and the fill have separate colours from the same palette. For tools
+that can fill, a **Line / Fill** switch sits above the palette; it decides which
+colour the palette sets. In Fill mode the swatches are rounded squares rather
+than circles. Other tools hide the switch, and the palette sets the line colour.
+Picking a fill colour while the fill is None switches it to Solid, both for new
+shapes and for selected ones.
+
 | Fill | Looks like |
 | --- | --- |
 | None (default) | Outline only. Only the edge is clickable. |
-| Solid | The stroke colour mixed 35% into the canvas colour: opaque but darker than the outline, so the edge still reads. |
-| Hatch | Diagonal strokes in the stroke colour, half the stroke width, clipped to the shape. Spacing grows with stroke width. |
+| Solid | The fill colour mixed 35% into the canvas colour: opaque but darker than an outline of the same colour, so the edge still reads. |
+| Hatch | Diagonal strokes in the fill colour, half the stroke width, clipped to the shape. Spacing grows with stroke width. |
+| Scribble | Two loose zig-zag pen passes in the fill colour, crossing at slightly different slants, with jittered, bowed strokes. Seeded by shape id, so it looks the same on every client and every frame (it changes only when the shape is resized). |
+
+Shapes filled before fill colours existed have no `fillColor`, and their fill
+follows the stroke colour.
 
 Filled shapes can be selected by clicking anywhere inside them. Rounded corners
 use a quarter of the short side, at most 32.

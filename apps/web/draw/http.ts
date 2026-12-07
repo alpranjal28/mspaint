@@ -58,15 +58,19 @@ export interface Payload {
   strokeWidth?: number;
   /** Interior of rect/ellipse shapes. Missing means no fill. */
   fill?: FillStyle;
+  /** Fill colour. Missing means the fill follows the stroke colour. */
+  fillColor?: string;
   timestamp: number;
 }
 
-export type FillStyle = "none" | "solid" | "hatch";
+/** Older clients draw an unknown fill ("scribble") as hatch. */
+export type FillStyle = "none" | "solid" | "hatch" | "scribble";
 
 export interface ShapeStyle {
   color: string;
   strokeWidth: number;
   fill: FillStyle;
+  fillColor: string;
 }
 
 // Shapes saved before styling existed render exactly as they used to.
@@ -74,6 +78,7 @@ export const LEGACY_STYLE: ShapeStyle = {
   color: "#FFFFFF",
   strokeWidth: 1.5,
   fill: "none",
+  fillColor: "#FFFFFF",
 };
 
 // actions

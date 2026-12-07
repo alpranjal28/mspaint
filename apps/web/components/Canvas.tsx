@@ -89,16 +89,25 @@ const FILLS: { name: string; value: FillStyle }[] = [
   { name: "No fill", value: "none" },
   { name: "Solid fill", value: "solid" },
   { name: "Hatched fill", value: "hatch" },
+  { name: "Scribbled fill", value: "scribble" },
 ];
 
-/** A small preview of a fill style, drawn in the given colour. */
-function FillSwatch({ fill, color }: { fill: FillStyle; color: string }) {
+/** A small preview of a fill style: outline in `color`, interior in `fillColor`. */
+function FillSwatch({
+  fill,
+  color,
+  fillColor = color,
+}: {
+  fill: FillStyle;
+  color: string;
+  fillColor?: string;
+}) {
   const background =
     fill === "solid"
-      ? { backgroundColor: `color-mix(in srgb, ${color} 45%, transparent)` }
+      ? { backgroundColor: `color-mix(in srgb, ${fillColor} 45%, transparent)` }
       : fill === "hatch"
         ? {
-            backgroundImage: `repeating-linear-gradient(-45deg, ${color} 0 1.5px, transparent 1.5px 4.5px)`,
+            backgroundImage: `repeating-linear-gradient(-45deg, ${fillColor} 0 1.5px, transparent 1.5px 4.5px)`,
           }
         : {};
   return (
@@ -106,6 +115,17 @@ function FillSwatch({ fill, color }: { fill: FillStyle; color: string }) {
       className="relative h-5 w-5 overflow-hidden rounded-[5px] border-2"
       style={{ borderColor: color, ...background }}
     >
+      {fill === "scribble" && (
+        <svg viewBox="0 0 16 16" className="absolute inset-0 h-full w-full" aria-hidden>
+          <path
+            d="M-2 6 Q1 1 4 -2 Q3 6 -2 12 Q4 7 10 -2 Q8 8 2 18 Q9 9 16 2 Q14 11 9 18 Q14 14 18 10"
+            fill="none"
+            stroke={fillColor}
+            strokeWidth="1.4"
+            strokeLinejoin="round"
+          />
+        </svg>
+      )}
       {fill === "none" && (
         <span
           className="absolute left-1/2 top-1/2 h-[2px] w-[140%] -translate-x-1/2 -translate-y-1/2 -rotate-45"
@@ -175,41 +195,93 @@ function Divider({ vertical = false }: { vertical?: boolean }) {
   return <div className={vertical ? "my-1 h-px w-6 bg-white/15" : "mx-1 h-6 w-px bg-white/15"} />;
 }
 
+type ColorTarget = "stroke" | "fill";
+
 function StylePanel({
   color,
   strokeWidth,
   fill,
+  fillColor,
   showFill,
   onColor,
   onWidth,
   onFill,
+  onFillColor,
 }: {
   color: string;
   strokeWidth: number;
   fill: FillStyle;
+  fillColor: string;
   showFill: boolean;
   onColor: (c: string) => void;
   onWidth: (w: number) => void;
   onFill: (f: FillStyle) => void;
+  onFillColor: (c: string) => void;
 }) {
+  const [picked, setPicked] = useState<ColorTarget>("stroke");
+  // Tools without a fill (pencil, line, text) only ever colour the line.
+  const target: ColorTarget = showFill ? picked : "stroke";
+  const current = target === "fill" ? fillColor : color;
+  const pick = target === "fill" ? onFillColor : onColor;
+  const targets: { value: ColorTarget; name: string }[] = [
+    { value: "stroke", name: "Line colour" },
+    { value: "fill", name: "Fill colour" },
+  ];
+
   return (
     <div className={`${PANEL} flex-col`} role="group" aria-label="Stroke style">
+      {showFill && (
+        <>
+          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2" role="radiogroup" aria-label="Colour applies to">
+            {targets.map((t) => (
+              <button
+                key={t.value}
+                type="button"
+                role="radio"
+                aria-checked={target === t.value}
+                onClick={() => setPicked(t.value)}
+                title={t.name}
+                aria-label={t.name}
+                className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
+                  target === t.value ? "bg-sun" : "hover:bg-white/10"
+                }`}
+              >
+                {t.value === "stroke" ? (
+                  <span
+                    className="h-5 w-5 rounded-full border-[3px]"
+                    style={{ borderColor: target === t.value ? "#1B1A1F" : color }}
+                  />
+                ) : (
+                  <span
+                    className="h-5 w-5 rounded-[5px] border-2"
+                    style={{
+                      borderColor: target === t.value ? "#1B1A1F" : "transparent",
+                      backgroundColor: fillColor,
+                    }}
+                  />
+                )}
+              </button>
+            ))}
+          </div>
+          <Divider vertical />
+        </>
+      )}
       <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
         {PALETTE.map((c) => (
           <button
             key={c.value}
             type="button"
-            onClick={() => onColor(c.value)}
+            onClick={() => pick(c.value)}
             title={c.name}
-            aria-label={`${c.name} stroke`}
-            aria-pressed={color === c.value}
+            aria-label={`${c.name} ${target === "fill" ? "fill" : "stroke"}`}
+            aria-pressed={current === c.value}
             className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
-              color === c.value ? "bg-white/15" : "hover:bg-white/10"
+              current === c.value ? "bg-white/15" : "hover:bg-white/10"
             }`}
           >
             <span
-              className={`h-5 w-5 rounded-full ${
-                color === c.value ? "ring-2 ring-sun ring-offset-2 ring-offset-slate-panel" : ""
+              className={`h-5 w-5 ${target === "fill" ? "rounded-[5px]" : "rounded-full"} ${
+                current === c.value ? "ring-2 ring-sun ring-offset-2 ring-offset-slate-panel" : ""
               }`}
               style={{ backgroundColor: c.value }}
             />
@@ -253,7 +325,11 @@ function StylePanel({
                 fill === f.value ? "bg-sun" : "hover:bg-white/10"
               }`}
             >
-              <FillSwatch fill={f.value} color={fill === f.value ? "#1B1A1F" : color} />
+              {fill === f.value ? (
+                <FillSwatch fill={f.value} color="#1B1A1F" />
+              ) : (
+                <FillSwatch fill={f.value} color={color} fillColor={fillColor} />
+              )}
             </button>
           ))}
         </>
@@ -281,6 +357,7 @@ export default function Canvas({
   const [color, setColor] = useState(PALETTE[0]!.value);
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[0]!.value);
   const [fill, setFill] = useState<FillStyle>("none");
+  const [fillColor, setFillColor] = useState(PALETTE[0]!.value);
 
   // Single-key tool shortcuts. Game handles undo/redo/delete/duplicate itself.
   useEffect(() => {
@@ -310,6 +387,12 @@ export default function Canvas({
     setFill(f);
     game?.setStyle({ fill: f });
   };
+  // Choosing a fill colour with no fill set means "fill it": switch to solid.
+  const changeFillColor = (c: string) => {
+    setFillColor(c);
+    if (fill === "none") setFill("solid");
+    game?.setStyle(fill === "none" ? { fillColor: c, fill: "solid" } : { fillColor: c });
+  };
   const showStyle = selectedTool !== Tools.Hand && selectedTool !== Tools.Eraser;
   // Select tool too: it restyles the selection, which may hold shapes.
   const showFill = SHAPE_TOOL_SET.has(selectedTool) || selectedTool === Tools.Interact;
@@ -322,7 +405,7 @@ export default function Canvas({
 
   // A new Game starts with default style; give it the panel's current choice.
   useEffect(() => {
-    game?.setStyle({ color, strokeWidth, fill });
+    game?.setStyle({ color, strokeWidth, fill, fillColor });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game]);
 
@@ -388,10 +471,12 @@ export default function Canvas({
             color={color}
             strokeWidth={strokeWidth}
             fill={fill}
+            fillColor={fillColor}
             showFill={showFill}
             onColor={changeColor}
             onWidth={changeWidth}
             onFill={changeFill}
+            onFillColor={changeFillColor}
           />
         </div>
       )}
