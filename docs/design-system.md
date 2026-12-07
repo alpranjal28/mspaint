@@ -273,6 +273,13 @@ use a quarter of the short side, at most 32.
   stay visible.
 - The drag (marquee) box is a light tint fill with a solid border in the same
   color.
+- Only the 8 handle squares (corners and side midpoints of the dashed box)
+  resize. The sides of the box and the shape's own outline move it, because
+  an outlined shape is picked up by its edge and must never resize by
+  accident. A single line shows its two endpoint handles instead.
+- Once something is selected, a press anywhere inside its dashed box drags
+  the selection, even over the hollow middle of an outline. Shift+click still
+  adds to or removes from the selection.
 
 ### Laser pointer
 

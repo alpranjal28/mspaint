@@ -1173,61 +1173,6 @@ export class Game {
     }
   }
 
-  private getResizeHandle(
-    pos: { x: number; y: number },
-    shape: Payload
-  ): string {
-    if (!shape || !shape.shape) return "";
-
-    const handleSize = 8 / this.current.scale; // Adjust handle size based on zoom
-    let x, y, width, height;
-
-    if (shape.shape.type === "rect") {
-      ({ x, y, width, height } = shape.shape);
-    } else {
-      return "";
-    }
-
-    // Check corners first (they take precedence)
-    if (Math.abs(pos.x - x) <= handleSize && Math.abs(pos.y - y) <= handleSize)
-      return "nw";
-    if (
-      Math.abs(pos.x - (x + width)) <= handleSize &&
-      Math.abs(pos.y - y) <= handleSize
-    )
-      return "ne";
-    if (
-      Math.abs(pos.x - x) <= handleSize &&
-      Math.abs(pos.y - (y + height)) <= handleSize
-    )
-      return "sw";
-    if (
-      Math.abs(pos.x - (x + width)) <= handleSize &&
-      Math.abs(pos.y - (y + height)) <= handleSize
-    )
-      return "se";
-
-    // Then check edges
-    if (Math.abs(pos.y - y) <= handleSize && pos.x > x && pos.x < x + width)
-      return "n";
-    if (
-      Math.abs(pos.y - (y + height)) <= handleSize &&
-      pos.x > x &&
-      pos.x < x + width
-    )
-      return "s";
-    if (Math.abs(pos.x - x) <= handleSize && pos.y > y && pos.y < y + height)
-      return "w";
-    if (
-      Math.abs(pos.x - (x + width)) <= handleSize &&
-      pos.y > y &&
-      pos.y < y + height
-    )
-      return "e";
-
-    return "";
-  }
-
   // --- Mouse Events ---
   private getMousePos(e: MouseEvent) {
     const rect = this.canvas.getBoundingClientRect();
@@ -1321,7 +1266,16 @@ export class Game {
       case Tools.Interact:
         // Check if shift key is pressed for multi-select
         const isShiftPressed = e.shiftKey;
-        const selectedShape = this.findShapeAtPosition(pos);
+        let selectedShape = this.findShapeAtPosition(pos);
+        // Anywhere inside the selection box grabs the selection, so an
+        // outlined shape doesn't have to be caught by its thin edge.
+        if (
+          !isShiftPressed &&
+          !this.selection.selectedShapes.some((s) => s.id === selectedShape?.id) &&
+          this.isInsideSelectionBox(pos)
+        ) {
+          selectedShape = this.selection.selectedShape ?? this.selection.selectedShapes[0];
+        }
         this.startInteracting();
 
         const lineHandle = this.getLineResizeHandle(pos);
@@ -1358,30 +1312,6 @@ export class Game {
           this.prepareDetach();
           this.canvas.style.cursor = this.getCursorForHandle(handle);
           return;
-        }
-
-        // Check if clicking on a resize handle of the currently selected shape
-        if (this.selection.selectedShape) {
-          const handle = this.getResizeHandle(
-            pos,
-            this.selection.selectedShape
-          );
-          if (handle) {
-            this.selection.isResizing = true;
-            this.selection.resizeHandle = handle;
-            this.selection.startX = pos.x;
-            this.selection.startY = pos.y;
-            this.selection.originalBoundingBox = this.getOverallBoundingBox()!;
-            this.originalShapes.clear();
-            this.selection.selectedShapes.forEach((shape) => {
-              this.originalShapes.set(
-                shape.id,
-                JSON.parse(JSON.stringify(shape))
-              );
-            });
-            this.canvas.style.cursor = this.getCursorForHandle(handle);
-            return;
-          }
         }
 
         let dragOffsetX = 0;
@@ -1605,7 +1535,7 @@ export class Game {
           }
         });
       } else if (this.selection.selectedShape) {
-        const handle = this.getResizeHandle(pos, this.selection.selectedShape);
+        const handle = this.getBoundingBoxResizeHandle(pos);
         if (handle) {
           this.canvas.style.cursor = this.getCursorForHandle(handle);
         } else {
@@ -3042,8 +2972,19 @@ export class Game {
     return overallBBox;
   }
 
+  private isInsideSelectionBox(pos: { x: number; y: number }): boolean {
+    if (!this.selection.selectedShapes.length) return false;
+    const b = this.getOverallBoundingBox();
+    if (!b) return false;
+    const m = 10 / this.current.scale; // the dashed box sits this far out
+    return pos.x >= b.minX - m && pos.x <= b.maxX + m && pos.y >= b.minY - m && pos.y <= b.maxY + m;
+  }
+
   private getBoundingBoxResizeHandle(pos: { x: number; y: number }): string {
-    if (this.selection.selectedShapes.length === 0) return "";
+    const sel = this.selection.selectedShapes;
+    if (sel.length === 0) return "";
+    // A single line shows (and uses) its endpoint handles instead.
+    if (sel.length === 1 && sel[0]!.shape.type === "line") return "";
 
     const overallBBox = this.getOverallBoundingBox();
     if (!overallBBox) return "";
@@ -3055,43 +2996,22 @@ export class Game {
     const width = overallBBox.maxX - overallBBox.minX + 2 * margin;
     const height = overallBBox.maxY - overallBBox.minY + 2 * margin;
 
-    // Check corners
-    if (Math.abs(pos.x - x) <= handleSize && Math.abs(pos.y - y) <= handleSize)
-      return "nw";
-    if (
-      Math.abs(pos.x - (x + width)) <= handleSize &&
-      Math.abs(pos.y - y) <= handleSize
-    )
-      return "ne";
-    if (
-      Math.abs(pos.x - x) <= handleSize &&
-      Math.abs(pos.y - (y + height)) <= handleSize
-    )
-      return "sw";
-    if (
-      Math.abs(pos.x - (x + width)) <= handleSize &&
-      Math.abs(pos.y - (y + height)) <= handleSize
-    )
-      return "se";
-
-    // Check edges
-    if (Math.abs(pos.y - y) <= handleSize && pos.x > x && pos.x < x + width)
-      return "n";
-    if (
-      Math.abs(pos.y - (y + height)) <= handleSize &&
-      pos.x > x &&
-      pos.x < x + width
-    )
-      return "s";
-    if (Math.abs(pos.x - x) <= handleSize && pos.y > y && pos.y < y + height)
-      return "w";
-    if (
-      Math.abs(pos.x - (x + width)) <= handleSize &&
-      pos.y > y &&
-      pos.y < y + height
-    )
-      return "e";
-
+    // Only the 8 drawn handles resize. The sides themselves don't: an
+    // outlined shape is grabbed by its edge, which sits right next to them.
+    const handles: [string, number, number][] = [
+      ["nw", x, y],
+      ["ne", x + width, y],
+      ["sw", x, y + height],
+      ["se", x + width, y + height],
+      ["n", x + width / 2, y],
+      ["s", x + width / 2, y + height],
+      ["w", x, y + height / 2],
+      ["e", x + width, y + height / 2],
+    ];
+    for (const [name, hx, hy] of handles) {
+      if (Math.abs(pos.x - hx) <= handleSize && Math.abs(pos.y - hy) <= handleSize)
+        return name;
+    }
     return "";
   }
 
