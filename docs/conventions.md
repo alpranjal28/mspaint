@@ -1,0 +1,271 @@
+# Engineering conventions
+
+How the code is laid out, how the pieces talk to each other, and the rules to
+keep when you change them. For UI rules, see [design-system.md](design-system.md).
+
+## Repo layout
+
+Turborepo with pnpm 8.15.6.
+
+| Path | What |
+| --- | --- |
+| `apps/web` | Next.js 15 (App Router), React 19, Tailwind 3. The UI and canvas engine. |
+| `apps/http-backend` | Express API on port **3030**: auth, rooms and membership, history |
+| `apps/ws-backend` | `ws` server on port **8080**: live drawing, cursors, join gating |
+| `packages/db-config` | Prisma schema, migrations, local Postgres `compose.yml` |
+| `packages/common` | Zod schemas shared by the frontend and backend |
+| `packages/backend-common` | JWT sign and verify, shared by both servers |
+
+Inside `apps/web`:
+
+- `app/`: routes.
+- `components/`: feature components, with shared primitives in `components/ui/`.
+- `draw/`: the canvas engine (`Game.ts`) and shape types plus the history
+  fetch (`http.ts`).
+- `src/lib/auth.ts`: everything about the session.
+- `config.ts`: backend URLs chosen by `NODE_ENV`.
+
+## Running locally
+
+```sh
+pnpm dev:local   # starts Postgres (docker compose), runs migrations, starts all apps
+pnpm db:up       # just the database
+pnpm db:down     # stop the database (data persists in volume mspaint_postgres)
+```
+
+- The database is the `mspaint-postgres` container on host port **5434**, with
+  user, password and database all `mspaint`. It is deliberately separate from
+  other projects' Postgres on 5432 and 5433.
+- `packages/db-config/.env` holds
+  `DATABASE_URL=postgresql://mspaint:mspaint@localhost:5434/mspaint`.
+- If `pnpm` isn't on PATH, use `npx pnpm@8.15.6 …`.
+
+Gotchas:
+
+- Never delete `apps/web/.next` while the dev server is running. Stop it first.
+- A production build needs `NODE_ENV=production`. With `development` it fails
+  with an `<Html>` error.
+- To stop the stack, kill by port or use `pgrep -f "[t]urbo run dev"`. A plain
+  `pkill -f turbo` matches your own shell.
+- If Turbopack reports a `next/font/google` error, clear `.next` and restart.
+
+## Frontend
+
+### Auth and session
+
+All of it goes through [`src/lib/auth.ts`](../apps/web/src/lib/auth.ts). Don't
+read `localStorage` or call the API with raw axios outside of it.
+
+- **Session storage:**
+  - The access token (JWT) is in `localStorage` (`token`), along with the
+    `username`.
+  - The refresh token is an httpOnly cookie, so requests that need it use
+    `withCredentials: true`.
+- **Gating pages:**
+  - `useRequireAuth()` on pages that need a user.
+  - `useRedirectIfAuthed()` on signin and signup.
+  - Both return `"checking" | "allowed"`. Render `<PageLoader />` while
+    checking.
+- **API calls:** `authedRequest<T>({ method, url, data })`. It:
+  - attaches the token;
+  - on a 401, refreshes once and retries once;
+  - after that, redirects to auth with `?next=`.
+- **Redirects:**
+  - `redirectToAuth()` picks signin if a username is stored, otherwise signup.
+  - Always pass `next` through `safeNext()`, which only allows same-site paths.
+- **Errors:** `errorMessage(err, "fallback copy")` turns any error into
+  user-facing text.
+
+### Components
+
+- Use `"use client"` only where needed (hooks, browser APIs).
+- Route params are `params: Promise<{ … }>` (Next 15). Unwrap them with `use()`
+  or `await`.
+- Use named exports for shared components. Page files use default export.
+- Icons come from `lucide-react` only, at `h-4 w-4` inline.
+- Form schemas mirror `packages/common` (see the design system's Forms section).
+
+### Canvas engine (`draw/Game.ts`)
+
+- The `Game` class owns the `<canvas>`, the input, undo/redo history, and the
+  WS traffic for a room. React (`Canvas.tsx`) owns only the chrome and passes
+  in tool and style changes.
+- Coordinates are in **world space**. Pan and zoom are applied at render time.
+- Every user-visible change goes through `render()`. If a handler changes
+  state, it must end in a render, otherwise the UI looks stuck (the marquee bug).
+- Undo history records the **inverse** of each action (draw, erase, move,
+  style). A new action type needs both undo and redo.
+
+## Data model: the shape `Payload`
+
+Each shape is a JSON `Payload` stored whole in `Chat.message`, one row per shape:
+
+```ts
+interface Payload {
+  id: string;                    // client-generated, stable for the shape's life
+  function: "draw" | "erase" | "move";
+  shape: RectProps | EllipseProps | LineProps | PencilProps | TextProps;
+  color?: string;                // optional: old rows lack it
+  strokeWidth?: number;          // optional: old rows lack it
+  timestamp: number;
+}
+```
+
+**Backward-compatibility rules.** The database holds shapes from every past
+version.
+
+- New fields on `Payload` or a shape must be **optional**, with a defined
+  default when missing. For example, `LEGACY_STYLE` is `#FFFFFF` at `1.5` for
+  unstyled shapes.
+- Prefer extending an existing shape over adding a new `type`. Arrow is
+  `line` with `arrowEnd: true`, so old clients still draw a line instead of
+  nothing.
+- Never rename or remove a field that is already stored.
+- A move or restyle rewrites the stored row in place (debounced `updateMany`
+  by shape id). It must copy **all** style fields, otherwise other viewers lose
+  the style.
+
+### Adding a tool: checklist
+
+1. Add it to the `Tools` enum and the right `*_TOOLS` list in `Canvas.tsx`,
+   with a label, a lucide icon and a **unique** shortcut letter.
+2. Add the shape interface (or the optional field) in `draw/http.ts`.
+3. In `Game.ts`, handle it in each of these:
+   - mouse down, move and up
+   - the preview draw
+   - the final draw
+   - hit-testing (select and erase)
+   - bounds (selection halo and marquee)
+   - move (offsets)
+4. Make sure `applyStyleTo` and the move handler carry `color` and `strokeWidth`.
+5. Update the shortcut table in [design-system.md](design-system.md#keyboard).
+6. Check it with two browsers in the same room: draw, move, restyle, erase,
+   undo and redo. Confirm the other viewer sees each step.
+
+## HTTP API (`apps/http-backend`)
+
+### Shape of an endpoint
+
+- Validate the body with a zod schema from `packages/common`. On failure,
+  return `400` via `validationError()`.
+- Validate numeric path params (`roomId`) **before** touching the database.
+  Return `400` if one isn't an integer.
+- Return errors as `{ message: string }` with a correct status:
+  - `400` bad input
+  - `401` not signed in
+  - `403` signed in but not allowed
+  - `404` not found
+  - `409` conflict
+  - `429` cooldown
+- `middleware` verifies the JWT **and** that the user still exists. Put it on
+  every route except signup, signin, refresh and logout.
+
+### Access rule
+
+A user may read or write a room only if they are its **owner** or have a
+`RoomParticipant` row with `status: "approved"`. Pending and denied users get
+`403`. Owner-only routes go through `requireOwnedRoom()`.
+
+### Routes
+
+| Method & path | Who | What |
+| --- | --- | --- |
+| `POST /signup`, `POST /signin` | anyone | Returns `{ token, username }` and sets the refresh cookie |
+| `POST /refresh-token`, `POST /logout` | cookie | Rotate or clear the session |
+| `POST /room` | user | Create a room (you become its owner) |
+| `POST /room/join` | user | Request to join by share code: creates a **pending** request. If you were denied less than 10 minutes ago, returns `429`. |
+| `GET /rooms` | user | Owned and joined rooms, with `status`, `pendingCount`, `memberCount` |
+| `GET /room/:roomId` | member | Room details |
+| `DELETE /room/:roomId/delete` | owner | Delete the room |
+| `POST /room/:roomId/leave` | member | Leave the room |
+| `GET /room/:roomId/members` | owner | Pending and approved members |
+| `POST /room/:roomId/requests/:userId/:decision` | owner | `decision` is `approve` or `deny` |
+| `DELETE /room/:roomId/members/:userId` | owner | Remove a member (they are kicked live within about 2s) |
+| `POST /room/:roomId/share-code/reset` | owner | Issue a new share code. Existing members keep access. |
+| `GET /chats/:slug` | member | Shape history for the room |
+
+CORS allows only listed origins, with credentials on. Set the list with
+`CORS_ORIGINS` (comma-separated).
+
+## WebSocket protocol (`apps/ws-backend`)
+
+- **Connecting:** `ws://localhost:8080?token=<access JWT>`. An invalid or
+  missing token closes the connection immediately.
+- **Messages:** every message is JSON with a `type`. Malformed frames are
+  ignored, because the handler is wrapped in try/catch so a bad frame never
+  crashes the server.
+
+### Client to server
+
+| `type` | Fields | Notes |
+| --- | --- | --- |
+| `subscribe` | `roomId` | Gated: owner or approved, then `subscribed`. Pending: `subscribe-pending`. Otherwise `subscribe-error`. |
+| `unsubscribe` | `roomId` | |
+| `chat` | `roomId`, `message` (a JSON string of a `Payload`) | Only into rooms this connection is subscribed to. `function` is `draw`, `move`, `erase` or `un-erase`. |
+| `cursor` | `roomId`, `x`, `y` | World coordinates, throttled to 40ms by the client |
+| `cursor-leave` | `roomId` | |
+
+### Server to client
+
+| `type` | Meaning |
+| --- | --- |
+| `subscribed` | You're in. Load history and start drawing. |
+| `subscribe-pending` | Waiting for the owner. Show the waiting screen and stay connected. |
+| `subscribe-error` | Not allowed, or declined (`message` says which) |
+| `broadcasted` | Someone else's shape change |
+| `cursor` / `cursor-leave` | Someone else's cursor (`connId`, `username`) |
+| `join-requests` | Owner only: the current pending list for the room |
+| `access-revoked` | You were removed. The socket then closes with code **4003**. |
+
+### Membership sync
+
+The HTTP and WS servers don't talk to each other directly. They share the
+database. Every **2s** the WS server re-reads the memberships for the rooms
+it has open and:
+
+- **admits** waiting connections whose request was approved;
+- sends `subscribe-error` to the ones that were denied;
+- **revokes** removed members (close code 4003);
+- pushes `join-requests` to owners when the pending list changes.
+
+So any membership change made over HTTP reaches open canvases within about
+2s, with no extra wiring. Keep it that way: don't make the HTTP server call
+the WS server.
+
+## Database and migrations
+
+- The schema is [`packages/db-config/prisma/schema.prisma`](../packages/db-config/prisma/schema.prisma).
+- Create a migration with
+  `cd packages/db-config && npx prisma migrate dev --name <snake_case>`.
+  Commit the generated folder.
+- Migrations must be **additive and safe on existing data**:
+  - New columns get a default or are nullable. For example,
+    `RoomParticipant.status` defaults to `"approved"`, so existing members kept
+    access.
+  - No destructive renames. Add a new column, backfill it, and drop the old
+    one in a later release.
+- `pnpm dev:local` runs `prisma migrate deploy` on every start.
+
+## Security rules
+
+These were all real holes once, so keep them closed:
+
+- Never return a room's `shareCode` to anyone but its owner. Members never
+  receive it.
+- Every read **and** write path checks membership: HTTP routes, WS `subscribe`,
+  **and** WS `chat`.
+- Never trust ids from the client for authorization. Use `req.userId` or the
+  socket's verified user.
+- Validate and type-check every WS field before use.
+
+Known open items:
+
+- `JWT_SECRET` falls back to `"secretcode"`. Production must set it.
+- Refresh tokens are currently accepted as access tokens.
+
+## Git
+
+- Commits are short, lowercase summaries of the change, for example
+  `room gating` or `security loopholes patch`.
+- Don't commit `.env` files or test accounts.
+- A schema change and its migration go in the same commit.

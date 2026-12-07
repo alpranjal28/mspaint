@@ -1,0 +1,280 @@
+# Design system: "Sketchbook"
+
+MSPaint+ looks like a sketchbook on a desk: warm paper, soft-black ink, hard
+offset shadows, and a few bright paint pots. The drawing canvas is the
+exception: it is a dark surface so colored strokes stand out.
+
+All of this lives in two files. Change those first and the rest follows:
+
+- [`apps/web/tailwind.config.ts`](../apps/web/tailwind.config.ts) holds the tokens.
+- [`apps/web/app/globals.css`](../apps/web/app/globals.css) holds the component classes.
+
+**Rule:** use only tokens. No raw hex values, `gray-*`, `blue-*` and the like
+in components. The canvas palette is the one exception (see
+[Canvas](#canvas-dark-surface)).
+
+---
+
+## Tokens
+
+### Color
+
+| Token | Value | Use for |
+| --- | --- | --- |
+| `paper` | `#F5F0E6` | Page background |
+| `paper-deep` | `#ECE4D4` | Recessed areas, hover on paper |
+| `paper-card` | `#FFFDF8` | Cards, inputs, secondary buttons |
+| `ink` | `#1B1A1F` | Text, borders, shadows |
+| `ink-soft` | `#4A4752` | Secondary text |
+| `ink-faint` | `#8C8794` | Hints, empty states, placeholder copy |
+| `slate-canvas` | `#17161B` | Drawing canvas background |
+| `slate-panel` | `#222128` | Floating canvas toolbars |
+| `vermilion` / `-dark` / `-light` | `#F0532D` / `#D23F1C` / `#FDE3DA` | Primary action, emphasis, errors |
+| `cobalt` / `-light` | `#2F5BFF` / `#DCE4FF` | Focus ring, links to info |
+| `sun` / `-light` | `#FFC53D` / `#FFF1CC` | Highlights, active tool, pending/attention |
+| `mint` / `-light` | `#1FB58F` / `#D5F4EB` | Success, "live", approved |
+
+What each color means:
+
+- **Vermilion** is for the one main action on a screen, and for errors.
+  Error text uses `text-vermilion-dark` and error boxes use `bg-vermilion-light`.
+- **Sun** means "look here": text selection, the active tool, pending join
+  requests, tape decorations.
+- **Mint** means success or live.
+- **Cobalt** is mainly the keyboard focus ring.
+- **Ink** is the default for everything structural.
+
+### Typography
+
+Fonts load in [`app/layout.tsx`](../apps/web/app/layout.tsx) through `next/font`
+and are exposed as CSS variables.
+
+| Class | Font | Use for |
+| --- | --- | --- |
+| `font-display` | Instrument Serif | Headlines and modal or card titles. Large sizes only (`text-3xl`+). Use `<em className="text-vermilion">` for one emphasized word. |
+| `font-sans` (default) | Inter | Body text and UI |
+| `font-mono` | JetBrains Mono | Share codes, keyboard shortcuts, eyebrows |
+
+Headline pattern: `font-display text-6xl leading-[0.95] tracking-tight`.
+
+### Shadows, borders, radius
+
+- **Shadows** are hard offset ink shadows, never blurred ones:
+  - `shadow-hard-sm` (2px): buttons and focused fields.
+  - `shadow-hard` (4px): cards.
+  - `shadow-hard-lg` (8px): hero and featured cards.
+- **Borders:** `border-2 border-ink` on anything you can touch or that is a container.
+- **Radius:**
+  - `rounded-xl`: buttons and fields.
+  - `rounded-2xl`: cards, modals and canvas panels.
+  - `rounded-full`: dots and swatches.
+
+### Backgrounds
+
+- `bg-dots`: paper with an ink dot grid (22px). The default for full pages.
+- `bg-dots-dark`: a white dot grid (24px) on the dark canvas surfaces
+  (loading and waiting screens).
+
+### Motion
+
+- `animate-rise` (0.5s fade and slide up): cards and panels on first appearance.
+- `animate-draw` (1.6s stroke draw): decorative SVG scribbles.
+- Buttons press in on `:active` with a translate that eats the shadow. They
+  never scale.
+- Keep motion short and once-only. Nothing loops except spinners.
+
+---
+
+## Component classes
+
+Defined in `globals.css` under `@layer components`. Compose them with
+utilities; don't re-create them.
+
+| Class | What it is |
+| --- | --- |
+| `.btn` | Base: `rounded-xl border-2 border-ink`, flex with gap, press-in on active, disabled at 50% opacity. You rarely use it alone. |
+| `.btn-primary` | Vermilion fill, white text, `shadow-hard-sm`. At most **one per view**. |
+| `.btn-secondary` | `paper-card` fill, hover `sun-light`. The default for other actions. |
+| `.btn-ghost` | No border or shadow; hover tint. For Cancel, Keep, and header links. |
+| `.btn-danger` | Ink fill, hover `vermilion-dark`. For destructive confirms only. |
+| `.btn-lg` | Larger padding and text, for hero or form submit. |
+| `.card` | `rounded-2xl border-2 border-ink bg-paper-card shadow-hard` |
+| `.field-label` | Label above an input |
+| `.field` | Text input; on focus it gets `shadow-hard-sm` |
+| `.field-error` | Add next to `.field` when invalid (vermilion border) |
+| `.eyebrow` | Mono, xs, uppercase, wide tracking. Section labels above titles. |
+
+Shared React components live in [`apps/web/components/ui/`](../apps/web/components/ui/):
+
+- `Logo`: always use it, don't hand-draw the wordmark.
+- `PageLoader` (full-screen) and `Spinner` (inline, inherits `currentColor`).
+- `Modal`: closes on Escape and backdrop click, has `role="dialog"`, and
+  takes a `title`.
+
+---
+
+## Patterns
+
+### Page shell (paper pages)
+
+```tsx
+<div className="bg-dots min-h-screen">
+  <header className="mx-auto flex max-w-6xl items-center justify-between px-6 py-6">
+    <Logo /> {/* right side: btn-ghost or btn-secondary */}
+  </header>
+  <main className="mx-auto max-w-6xl px-6 pb-16">…</main>
+</div>
+```
+
+Content width is `max-w-6xl` with `px-6`, and forms are `max-w-md`.
+
+### Forms
+
+- Use `react-hook-form` with a zod schema that **mirrors the backend schema**
+  in `packages/common`, so the form never accepts what the API rejects.
+- Each field is a `.field-label`, then a `.field`, then the error in
+  `mt-1.5 text-sm font-medium text-vermilion-dark`.
+- Show server errors in a `role="alert"` box:
+  `rounded-xl border-2 border-vermilion bg-vermilion-light px-4 py-3 text-sm font-medium text-vermilion-dark`.
+- The submit button shows `<Spinner />` plus a present-tense label
+  ("Signing in") while busy, and is `disabled`.
+- Set `autoComplete` on every input and `noValidate` on the form (zod validates).
+
+### Destructive actions: two-step inline confirm
+
+Don't use `window.confirm`. Swap the trigger for a `btn-danger` button and a
+`btn-ghost` button in place, for example "Remove" with "Keep", or "Reset"
+with "Cancel". Say what will happen in a one-line hint underneath. See
+[`RoomMembers.tsx`](../apps/web/components/RoomMembers.tsx).
+
+### Lists and rows
+
+- Plain lists use `divide-y-2 divide-ink/10`.
+- A row that needs attention (a pending request) is a bordered pill:
+  `rounded-xl border-2 border-ink bg-sun-light px-3 py-2`.
+- Icon-only buttons need an `aria-label` and a `title`. Destructive ones
+  should be muted until hovered:
+  `text-ink-faint hover:bg-vermilion-light hover:text-vermilion-dark`.
+
+### Counts and badges
+
+A small rounded-full ink-bordered pill. Use `bg-sun` for "needs action",
+such as a pending request count.
+
+### States
+
+Every async view has all four states. Don't ship a view that only handles
+success.
+
+| State | Paper pages | Canvas (dark) |
+| --- | --- | --- |
+| Loading | `<PageLoader />` or `<Spinner />` in place | `bg-dots-dark` screen with the spinner and a short line |
+| Empty | Friendly line in `text-ink-faint`, plus the next action | n/a |
+| Error | `role="alert"` vermilion box or text | Card with a reason and a way back |
+| Waiting / denied / removed | n/a | Full-screen card ([`LoadingCanvas.tsx`](../apps/web/components/LoadingCanvas.tsx)) |
+
+---
+
+## Canvas (dark surface)
+
+The canvas route is the only dark UI. Its background is `slate-canvas` and its
+chrome floats on top.
+
+- **Toolbars and panels:** reuse the `PANEL` constant in
+  [`Canvas.tsx`](../apps/web/components/Canvas.tsx) and don't restyle it:
+  `rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur`.
+- **Tool buttons:**
+  - Idle: `text-white/70`, hover `bg-white/10`.
+  - **Active:** `bg-sun text-ink`.
+  - Every tool has a single-letter shortcut, shown in its tooltip and set as
+    `aria-keyshortcuts`; active state uses `aria-pressed`.
+- **Hidden duplicates:** desktop and mobile toolbars are separate trees
+  toggled with `sm:hidden` and `hidden sm:flex`.
+
+### Drawing palette
+
+These colors are chosen to read on the dark canvas, and they are the only
+hard-coded colors allowed outside the tokens.
+
+| Name | Value |
+| --- | --- |
+| White (default) | `#FFFFFF` |
+| Red | `#FF6B6B` |
+| Orange | `#FFA94D` |
+| Yellow | `#FFD43B` |
+| Green | `#51CF66` |
+| Blue | `#4DABF7` |
+| Violet | `#B197FC` |
+| Gray | `#868E96` |
+
+Stroke widths: Thin `2`, Medium `4`, Bold `8`. Shapes saved without style
+render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`).
+
+### Selection
+
+- The selection color is `rgb(124, 156, 255)` (`SELECTION_RGB` in `Game.ts`).
+  Always go through `selectionColor(alpha)`.
+- Selected shapes get a **halo**: a wider, translucent stroke drawn behind the
+  shape. Don't recolor the shape itself, because the user's chosen color must
+  stay visible.
+- The drag (marquee) box is a light tint fill with a solid border in the same
+  color.
+
+### Live cursors
+
+- Colors come from `CURSOR_COLORS` (8 hues), picked by a stable hash of
+  `userId`, so a person keeps their color across reloads.
+- Each cursor is drawn as a pointer and a username tag in that color.
+- Cursors are sent at most every 40ms. A cursor silent for 30s is dropped.
+
+### Keyboard
+
+| Key | Action |
+| --- | --- |
+| `H` `V` `T` `L` `A` `P` `R` `O` `E` | Hand, Select, Text, Line, Arrow, Pencil, Rectangle, Ellipse, Eraser |
+| `Ctrl/⌘+Z` | Undo |
+| `Ctrl/⌘+Shift+Z`, `Ctrl/⌘+Y` | Redo |
+| `Ctrl/⌘+A` | Select all |
+| `Ctrl/⌘+D` | Duplicate |
+| `Delete` / `Backspace` | Delete selection |
+| `Esc` | Clear selection / cancel |
+
+Shortcuts are ignored while typing in an input or text box. New shortcuts must
+not shadow browser essentials (`Ctrl+R`, `Ctrl+L`, `Ctrl+T`, and so on).
+
+---
+
+## Voice and copy
+
+- Keep it short, warm and plain, and slightly playful. For example:
+  - "Knock, knock." on the waiting screen.
+  - "No one is waiting."
+  - "Takes ten seconds. Then start drawing."
+- Use sentence case everywhere. Buttons are verbs: "Approve", "Reset", "Sign in".
+- Errors say what failed, not why the code failed:
+  - Good: "Couldn't load members".
+  - Bad: "Request failed with status 500".
+  - Pass a fallback to `errorMessage(err, "…")`.
+- Hints say the consequence: "The current code stops working. Existing members
+  keep access."
+- The product name is **MSPaint+**.
+
+## Accessibility
+
+- The focus ring is global (`focus-visible` cobalt outline). Never set
+  `outline-none` without a replacement.
+- Icon-only buttons need an `aria-label`. Toggles need `aria-pressed`. Tools
+  need `aria-keyshortcuts`.
+- Alerts use `role="alert"` and dialogs use `role="dialog"` (via `Modal`).
+- Decorative SVGs and shapes get `aria-hidden`.
+- Text on `paper` uses `ink` or `ink-soft`. Use `ink-faint` only for
+  non-essential hints.
+
+## Don'ts
+
+- Don't use blurred drop shadows on paper UI. Shadows are hard and ink-colored.
+- Don't use more than one `btn-primary` per view.
+- Don't use raw Tailwind palette colors (`blue-500`, `gray-200`).
+- Don't import `@repo/ui/styles.css` into the web app. It overrides responsive
+  display utilities.
+- Don't put light paper UI on the canvas or dark panels on paper pages.
