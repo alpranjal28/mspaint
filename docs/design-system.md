@@ -255,6 +255,14 @@ use a quarter of the short side, at most 32.
 - The drag (marquee) box is a light tint fill with a solid border in the same
   color.
 
+### Laser pointer
+
+Hold and drag to point. The trail is a soft red glow (`LASER_RGB`
+`255, 77, 77`) under a pale core, with a dot at the tip. Each part fades and
+thins over 900ms. It looks the same for everyone in the room and is never
+saved, undone or selectable. The style panel is hidden while the laser is the
+active tool.
+
 ### Live cursors
 
 - Colors come from `CURSOR_COLORS` (8 hues), picked by a stable hash of
@@ -279,6 +287,7 @@ use a quarter of the short side, at most 32.
 | Key | Action |
 | --- | --- |
 | `H` `V` `T` `L` `A` `P` `M` | Hand, Select, Text, Line, Arrow, Pencil, Highlighter (marker) |
+| `K` | Laser pointer |
 | `R` `U` `O` `D` `G` | Rectangle, Rounded rectangle, Ellipse, Diamond, Triangle |
 | `E` | Eraser |
 | `Ctrl/⌘+Z` | Undo |

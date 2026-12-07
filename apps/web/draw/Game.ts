@@ -165,6 +165,19 @@ function pointInPolygon(p: Point, pts: Point[]) {
 
 const isFillable = (shape: Shapes) => shape.type === "rect" || shape.type === "ellipse";
 
+// --- Laser pointer ---
+// A fading trail, never stored: sent as batched "laser" messages that the
+// server relays without touching the database.
+const LASER_FADE_MS = 900;
+const LASER_SEND_INTERVAL_MS = 30;
+const LASER_RGB = "255, 77, 77";
+interface LaserPoint {
+  x: number; // world coordinates
+  y: number;
+  t: number; // performance.now() when drawn (or received)
+  start?: boolean; // first point of a new stroke: not joined to the previous
+}
+
 // Live cursors of other people in the room.
 interface RemoteCursor {
   x: number; // world coordinates
@@ -225,6 +238,13 @@ export class Game {
   private redoStack: Action[] = [];
   private maxHistorySize = 50;
   private cursors = new Map<string, RemoteCursor>(); // keyed by connection id
+  /** Laser trails: "self" plus one per remote connection id. */
+  private lasers = new Map<string, LaserPoint[]>();
+  private laserActive = false;
+  private laserOutbox: { x: number; y: number; start?: true }[] = [];
+  private laserTimer?: number;
+  private lastLaserSent = 0;
+  private laserFrame?: number;
   private pendingCursor?: { x: number; y: number };
   private cursorTimer?: number;
   private lastCursorSent = 0;
@@ -300,6 +320,19 @@ export class Game {
         this.render();
       } else if (data.type === "join-requests") {
         this.onRoomEvent?.(data);
+      } else if (data.type === "laser" && Array.isArray(data.points)) {
+        // Spread the batch over the interval it was drawn in, so it fades
+        // smoothly instead of in steps.
+        const now = performance.now();
+        const n = data.points.length;
+        data.points.forEach((p: { x: number; y: number; start?: boolean }, i: number) => {
+          this.addLaserPoint(data.connId, {
+            x: p.x,
+            y: p.y,
+            start: p.start,
+            t: now - ((n - 1 - i) * LASER_SEND_INTERVAL_MS) / n,
+          });
+        });
       } else if (data.type === "cursor-leave") {
         if (this.cursors.delete(data.connId)) this.render();
       } else if (data.type === "broadcasted") {
@@ -1079,6 +1112,11 @@ export class Game {
     }
 
     switch (this.selectedTool) {
+      case Tools.Laser:
+        this.laserActive = true;
+        this.laserPoint(pos, true);
+        break;
+
       case Tools.Hand:
         this.canvasDrag = {
           active: true,
@@ -1334,6 +1372,10 @@ export class Game {
 
     const pos = this.getMousePos(e);
     this.queueCursor(pos);
+    if (this.laserActive) {
+      this.laserPoint(pos);
+      return;
+    }
 
     if (this.selectedTool === Tools.Hand && this.canvasDrag.active) {
       this.canvas.style.cursor = "grabbing";
@@ -1412,6 +1454,11 @@ export class Game {
 
   private onMouseUp = (e: MouseEvent) => {
     const pos = this.getMousePos(e);
+    if (this.laserActive) {
+      this.laserActive = false;
+      this.flushLaser();
+      return;
+    }
 
     switch (this.selectedTool) {
       case Tools.Hand:
@@ -1581,11 +1628,95 @@ export class Game {
   }
 
   private onMouseLeave = () => {
+    if (this.laserActive) {
+      this.laserActive = false;
+      this.flushLaser();
+    }
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
     this.cursorTimer = undefined;
     this.pendingCursor = undefined;
     this.sendRaw({ type: "cursor-leave", roomId: this.roomId });
   };
+
+  // --- Laser pointer ---
+  private laserPoint(pos: { x: number; y: number }, start = false) {
+    this.addLaserPoint("self", { x: pos.x, y: pos.y, t: performance.now(), start });
+    this.laserOutbox.push(start ? { x: pos.x, y: pos.y, start: true } : { x: pos.x, y: pos.y });
+    const wait = LASER_SEND_INTERVAL_MS - (performance.now() - this.lastLaserSent);
+    if (wait <= 0) this.flushLaser();
+    else if (this.laserTimer === undefined)
+      this.laserTimer = window.setTimeout(() => this.flushLaser(), wait);
+  }
+
+  private flushLaser() {
+    if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);
+    this.laserTimer = undefined;
+    if (!this.laserOutbox.length) return;
+    this.lastLaserSent = performance.now();
+    this.sendRaw({ type: "laser", roomId: this.roomId, points: this.laserOutbox });
+    this.laserOutbox = [];
+  }
+
+  private addLaserPoint(key: string, point: LaserPoint) {
+    let trail = this.lasers.get(key);
+    if (!trail) this.lasers.set(key, (trail = []));
+    trail.push(point);
+    this.scheduleLaserFrame();
+  }
+
+  /** Keeps rendering while any trail is still fading. */
+  private scheduleLaserFrame() {
+    if (this.laserFrame !== undefined || !this.lasers.size) return;
+    this.laserFrame = requestAnimationFrame(() => {
+      this.laserFrame = undefined;
+      this.render();
+    });
+  }
+
+  /** Trails in world space: a soft glow under a bright core, both fading with age. */
+  private drawLasers() {
+    const now = performance.now();
+    const ctx = this.ctx;
+    const scale = this.current.scale;
+    for (const [key, trail] of this.lasers) {
+      const live = trail.filter((p) => now - p.t < LASER_FADE_MS);
+      if (!live.length) {
+        this.lasers.delete(key);
+        continue;
+      }
+      this.lasers.set(key, live);
+      ctx.save();
+      // Flat ends: round caps on see-through segments overlap at every joint
+      // and show as beads along the trail.
+      ctx.lineCap = "butt";
+      for (const [width, alpha, rgb] of [
+        [10, 0.25, LASER_RGB],
+        [3, 1, "255, 214, 214"],
+      ] as const) {
+        for (let i = 1; i < live.length; i++) {
+          const a = live[i - 1]!;
+          const b = live[i]!;
+          if (b.start) continue;
+          const life = 1 - (now - b.t) / LASER_FADE_MS;
+          ctx.strokeStyle = `rgba(${rgb}, ${alpha * life})`;
+          ctx.lineWidth = (width * (0.4 + 0.6 * life)) / scale;
+          ctx.beginPath();
+          ctx.moveTo(a.x, a.y);
+          ctx.lineTo(b.x, b.y);
+          ctx.stroke();
+        }
+      }
+      // A dot at the tip while the pointer is held still.
+      const tip = live[live.length - 1]!;
+      const tipLife = 1 - (now - tip.t) / LASER_FADE_MS;
+      ctx.fillStyle = `rgba(${LASER_RGB}, ${0.9 * tipLife})`;
+      ctx.beginPath();
+      ctx.arc(tip.x, tip.y, 4 / scale, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    this.scheduleLaserFrame();
+  }
 
   /** Pointer + name tag for each collaborator, drawn in screen space. */
   private drawRemoteCursors() {
@@ -2168,6 +2299,7 @@ export class Game {
       this.ctx.strokeRect(marquee.x, marquee.y, marquee.width, marquee.height);
     }
     this.shapeBoundingBox();
+    this.drawLasers();
     this.drawRemoteCursors();
     this.syncTextEditor(); // follow pan and zoom
   }
@@ -2841,6 +2973,8 @@ export class Game {
     document.removeEventListener("keydown", this.onKeyDown);
     clearInterval(this.cursorPurge);
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
+    if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);
+    if (this.laserFrame !== undefined) cancelAnimationFrame(this.laserFrame);
     // Remove touch events
     this.canvas.removeEventListener("touchstart", this.onTouchStart);
     this.canvas.removeEventListener("touchmove", this.onTouchMove);

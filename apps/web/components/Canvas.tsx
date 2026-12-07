@@ -12,6 +12,7 @@ import {
   MousePointer2,
   Pencil,
   Highlighter,
+  WandSparkles,
   Redo2,
   BringToFront,
   SendToBack,
@@ -40,6 +41,7 @@ export enum Tools {
   RoundRect = "roundrect",
   Diamond = "diamond",
   Triangle = "triangle",
+  Laser = "laser",
 }
 
 type ToolDef = { tool: Tools; label: string; icon: LucideIcon; shortcut: string };
@@ -54,6 +56,7 @@ const DRAW_TOOLS: ToolDef[] = [
   { tool: Tools.Arrow, label: "Arrow", icon: ArrowUpRight, shortcut: "A" },
   { tool: Tools.Pencil, label: "Pencil", icon: Pencil, shortcut: "P" },
   { tool: Tools.Highlighter, label: "Highlighter", icon: Highlighter, shortcut: "M" },
+  { tool: Tools.Laser, label: "Laser", icon: WandSparkles, shortcut: "K" },
 ];
 const SHAPE_TOOLS: ToolDef[] = [
   { tool: Tools.Rect, label: "Rectangle", icon: Square, shortcut: "R" },
@@ -399,7 +402,8 @@ export default function Canvas({
     if (fill === "none") setFill("solid");
     game?.setStyle(fill === "none" ? { fillColor: c, fill: "solid" } : { fillColor: c });
   };
-  const showStyle = selectedTool !== Tools.Hand && selectedTool !== Tools.Eraser;
+  const showStyle =
+    selectedTool !== Tools.Hand && selectedTool !== Tools.Eraser && selectedTool !== Tools.Laser;
   // Select tool too: it restyles the selection, which may hold shapes.
   const showFill = SHAPE_TOOL_SET.has(selectedTool) || selectedTool === Tools.Interact;
 

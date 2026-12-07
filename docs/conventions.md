@@ -231,6 +231,7 @@ CORS allows only listed origins, with credentials on. Set the list with
 | `chat` | `roomId`, `message` (a JSON string of a `Payload`) | Only into rooms this connection is subscribed to. `function` is `draw`, `move`, `erase` or `un-erase`. |
 | `cursor` | `roomId`, `x`, `y` | World coordinates, throttled to 40ms by the client |
 | `cursor-leave` | `roomId` | |
+| `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
 ### Server to client
 
@@ -241,6 +242,7 @@ CORS allows only listed origins, with credentials on. Set the list with
 | `subscribe-error` | Not allowed, or declined (`message` says which) |
 | `broadcasted` | Someone else's shape change |
 | `cursor` / `cursor-leave` | Someone else's cursor (`connId`, `username`) |
+| `laser` | Someone else's laser points (`connId`, `userId`, `points`) |
 | `join-requests` | Owner only: the current pending list for the room |
 | `access-revoked` | You were removed. The socket then closes with code **4003**. |
 

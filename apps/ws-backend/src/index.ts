@@ -196,6 +196,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     rooms: new Set<number>(),
     connId: randomUUID(),
     username: "Someone",
+    lastLaserAt: 0,
   };
   userMap.set(ws, connection);
   // Name for the cursor label; cursors work (as "Someone") until it resolves.
@@ -271,6 +272,32 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         username: connection.username,
         x,
         y,
+      });
+      return;
+    }
+
+    // --- Laser pointer: relayed only, never stored ---
+    // Clients batch points every ~30ms; anything faster or bigger is dropped.
+    if (parsedData.type === "laser") {
+      const roomId = Number(parsedData.roomId);
+      if (!connection.rooms.has(roomId)) return;
+      const now = Date.now();
+      if (now - connection.lastLaserAt < 15) return;
+      const raw = parsedData.points;
+      if (!Array.isArray(raw) || raw.length === 0 || raw.length > 64) return;
+      const points: { x: number; y: number; start?: true }[] = [];
+      for (const p of raw) {
+        const x = Number(p?.x);
+        const y = Number(p?.y);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+        points.push(p.start === true ? { x, y, start: true } : { x, y });
+      }
+      connection.lastLaserAt = now;
+      relayToRoom(roomId, ws, {
+        type: "laser",
+        connId: connection.connId,
+        userId,
+        points,
       });
       return;
     }
