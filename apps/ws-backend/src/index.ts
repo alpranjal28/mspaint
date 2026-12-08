@@ -2,7 +2,7 @@ console.log("hello from ws backend");
 
 import WebSocket, { WebSocketServer } from "ws";
 import { verifiedUser } from "@repo/backend-common/config";
-import { prismaClient } from "@repo/db-config";
+import { membersOf, prismaClient, roleOf, roomAccess, type Role } from "@repo/db-config";
 import { IncomingMessage } from "http";
 import { randomUUID } from "crypto";
 
@@ -63,10 +63,6 @@ const userMap = new Map<
   }
 >();
 
-type Role = "editor" | "viewer";
-/** Owners always edit; members as stored ("viewer" or anything else). */
-const roleOf = (stored: string | null | undefined): Role => (stored === "viewer" ? "viewer" : "editor");
-
 /** What part of the canvas a client is looking at. Relayed, never stored. */
 type Viewport = { x: number; y: number; scale: number; width: number; height: number };
 
@@ -98,27 +94,6 @@ function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
       client.send(data);
     }
   });
-}
-
-// Same rule as the HTTP API: the owner, or a participant the owner approved.
-// "pending" = asked to join and waiting for the owner.
-async function roomAccess(
-  userId: string,
-  roomId: number
-): Promise<{ status: "approved" | "pending"; role: Role } | null> {
-  const room = await prismaClient.room.findUnique({
-    where: { id: roomId },
-    select: {
-      adminId: true,
-      participants: { where: { userId }, select: { status: true, role: true } },
-    },
-  });
-  if (!room) return null;
-  if (room.adminId === userId) return { status: "approved", role: "editor" };
-  const p = room.participants[0];
-  return p && (p.status === "approved" || p.status === "pending")
-    ? { status: p.status, role: roleOf(p.role) }
-    : null;
 }
 
 function send(ws: WebSocket, payload: object) {
@@ -176,11 +151,7 @@ async function syncMemberships() {
 
   for (const roomId of roomIds) {
     const room = byId.get(roomId); // undefined = room was deleted
-    const approved = new Set<string>(
-      room
-        ? [room.adminId, ...room.participants.filter((p) => p.status === "approved").map((p) => p.userId)]
-        : []
-    );
+    const approved = room ? membersOf(room) : new Set<string>();
     const pending = room ? room.participants.filter((p) => p.status === "pending") : [];
     const roleFor = (userId: string): Role =>
       room?.adminId === userId
@@ -430,7 +401,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       const roomId = Number(parsedData.roomId);
       // Joining a live session needs the same access as reading the room.
       const access = Number.isInteger(roomId)
-        ? await roomAccess(userId, roomId)
+        ? await roomAccess(roomId, userId)
         : null;
       if (access?.status === "pending") {
         // Hold the connection; syncMemberships admits it once approved.
@@ -592,12 +563,9 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         if (asked.length) {
           const room = await prismaClient.room.findUnique({
             where: { id: roomId },
-            select: {
-              adminId: true,
-              participants: { where: { status: "approved", userId: { in: asked } }, select: { userId: true } },
-            },
+            select: { adminId: true, participants: { where: { userId: { in: asked } }, select: { userId: true, status: true } } },
           });
-          const members = new Set([room?.adminId, ...(room?.participants.map((p) => p.userId) ?? [])]);
+          const members = room ? membersOf(room) : new Set<string>();
           mentioned = asked.filter((m) => m !== userId && members.has(m));
         }
         let row;
@@ -646,15 +614,11 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
 
       if (parsedData.op === "delete") {
         if (found.userId !== userId) {
-          const room = await prismaClient.room.findUnique({ where: { id: roomId }, select: { adminId: true } });
-          if (room?.adminId !== userId) return fail("Only its author or the room's owner can delete it");
+          if (!(await roomAccess(roomId, userId))?.owner) return fail("Only its author or the room's owner can delete it");
         }
-        // A thread goes with its replies (and their mentions).
-        const gone = { roomId, OR: [{ id }, { parentId: id }] };
-        await prismaClient.$transaction([
-          prismaClient.commentMention.deleteMany({ where: { comment: gone } }),
-          prismaClient.comment.deleteMany({ where: gone }),
-        ]);
+        // A thread goes with its replies, and each with its mentions
+        // (onDelete: Cascade in the schema).
+        await prismaClient.comment.deleteMany({ where: { id, roomId } });
         return toRoom(roomId, { type: "comment-deleted", roomId, id });
       }
       return;

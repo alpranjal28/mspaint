@@ -29,7 +29,11 @@ a `ws` live server, and Prisma on Postgres, in a pnpm and Turborepo monorepo.
 - Make every API call through `authedRequest` in `apps/web/src/lib/auth.ts`.
   Gate pages with `useRequireAuth` / `useRedirectIfAuthed`.
 - Room access means owner or `RoomParticipant.status === "approved"`, checked
-  on **every** HTTP route, WS subscribe, and WS write.
+  on **every** HTTP route, WS subscribe, and WS write. Use the shared helpers
+  (`roomAccess` and friends in `@repo/db-config`, `requireRoom` in the HTTP
+  routes). Don't write the rule out by hand.
+- Deletes cascade in the schema. A new table under a room or comment gets
+  `onDelete: Cascade`.
 - New `Payload` or shape fields must be optional with a default. Never break
   stored shapes.
 - Migrations must be additive with defaults.

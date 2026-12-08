@@ -58,7 +58,7 @@ model RoomParticipant {
   status   String    @default("approved")
   deniedAt DateTime? // start of the re-request cooldown after a denial
   user     User     @relation(fields: [userId], references: [id])
-  room     Room     @relation(fields: [roomId], references: [id])
+  room     Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
 
   @@unique([userId, roomId])
 }
@@ -72,7 +72,7 @@ model Chat {
   erased    Boolean   @default(false) // Soft delete for undo/redo
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
-  room      Room     @relation(fields: [roomId], references: [id])
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
   user      User     @relation(fields: [userId], references: [id])
 
   // Every move, erase and (re-sent) draw looks rows up by these.
@@ -80,6 +80,10 @@ model Chat {
   // Loading a room a page at a time, in row order.
   @@index([roomId, id])
 }
+
+// Deleting a room takes everything in it (members, shapes, comments, their
+// mentions) and deleting a comment takes its replies and mentions, in the
+// database (onDelete: Cascade): code never lists the related tables.
 
 // A comment pinned to a shape. A thread is a root comment (parentId null)
 // and its replies; resolving is per thread, on the root. Kept apart from the
@@ -99,9 +103,12 @@ model Comment {
   resolvedAt   DateTime?
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
-  room         Room      @relation(fields: [roomId], references: [id])
+  room         Room      @relation(fields: [roomId], references: [id], onDelete: Cascade)
   user         User      @relation(fields: [userId], references: [id])
   mentions     CommentMention[]
+  // A reply's thread; deleting a thread takes its replies.
+  parent       Comment?  @relation("Replies", fields: [parentId], references: [id], onDelete: Cascade)
+  replies      Comment[] @relation("Replies")
 
   // Loading a room's comments, oldest first.
   @@index([roomId, createdAt])
@@ -116,7 +123,7 @@ model CommentMention {
   roomId    Int
   readAt    DateTime?
   createdAt DateTime  @default(now())
-  comment   Comment   @relation(fields: [commentId], references: [id])
+  comment   Comment   @relation(fields: [commentId], references: [id], onDelete: Cascade)
   user      User      @relation(fields: [userId], references: [id])
 
   @@unique([commentId, userId])

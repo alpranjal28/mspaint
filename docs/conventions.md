@@ -12,8 +12,8 @@ Turborepo with pnpm 8.15.6.
 | `apps/web` | Next.js 15 (App Router), React 19, Tailwind 3. The UI and canvas engine. |
 | `apps/http-backend` | Express API on port **3030**: auth, rooms and membership, history |
 | `apps/ws-backend` | `ws` server on port **8080**: live drawing, cursors, join gating |
-| `packages/db-config` | Prisma schema, migrations, local Postgres `compose.yml` |
-| `packages/common` | Zod schemas shared by the frontend and backend |
+| `packages/db-config` | Prisma schema, migrations, local Postgres `compose.yml`, and the room access rule (`src/access.ts`) both servers use |
+| `packages/common` | Zod schemas shared by the frontend and backend, including the API's params, queries and bodies |
 | `packages/backend-common` | JWT sign and verify, shared by both servers |
 | `e2e` | Playwright end-to-end tests, run against the local stack |
 
@@ -313,12 +313,25 @@ version.
 
 ## HTTP API (`apps/http-backend`)
 
+`src/index.ts` only sets the app up and mounts the routers in `src/routes/`:
+`auth` (sign-up, sign-in, refresh, logout), `rooms` (create, join, list,
+read, delete, leave), `comments` (comments, mentions) and `members` (the
+owner's side: members, requests, codes, roles). The helpers are in
+`http.ts` (`parse()`, `handle()`, `validationError()`), `access.ts`
+(`requireRoom()`) and `limits.ts`. The erased-shape purge is `purge.ts`.
+
 ### Shape of an endpoint
 
-- Validate the body with a zod schema from `packages/common`. On failure,
-  return `400` via `validationError()`.
-- Validate numeric path params (`roomId`) **before** touching the database.
-  Return `400` if one isn't an integer.
+- Wrap the handler in `handle(label, failure, fn)`. It logs anything thrown
+  and answers `500` with `failure`; Express 4 doesn't catch async errors.
+- Validate params, query and body with zod schemas from `packages/common`,
+  through `parse(schema, value, res)`, **before** touching the database. It
+  answers `400` via `validationError()` and returns null. Room ids must be
+  positive integers that fit Postgres `INTEGER`, user ids uuids. Path params
+  pass `bare` so the message reads "Invalid room ID", not "roomId: …".
+- A route under `/room/:roomId` starts with `requireRoom(req, res)`, or
+  `requireRoom(req, res, { owner: true })` for owner-only routes. It parses
+  the id and checks access, answering `400`, `403` or `404` itself.
 - Return errors as `{ message: string }` with a correct status:
   - `400` bad input
   - `401` not signed in
@@ -333,7 +346,19 @@ version.
 
 A user may read or write a room only if they are its **owner** or have a
 `RoomParticipant` row with `status: "approved"`. Pending and denied users get
-`403`. Owner-only routes go through `requireOwnedRoom()`.
+`403`. Owner-only routes answer anyone else, members included, with `404`.
+
+The rule is written once, in `packages/db-config/src/access.ts`, and both
+servers use it. Don't write it out again in a route or handler:
+
+- `roomAccess(roomId, userId)`: `{ status, role, owner }`, or null for no
+  access. `status` is `"approved"`, or `"pending"` for someone waiting.
+- `memberOf(userId)`: the rule as a Prisma `Room` filter, for lists and
+  lookups by slug.
+- `membersOf(room)`: the set of user ids with access, from one load of a
+  room (for checks over many users, like the live server's membership sync
+  and @mention filtering).
+- `roleOf()` / `storedRole()`: roles between the stored and the API names.
 
 Approved members also have a **role**, `editor` or `viewer` (stored as
 `RoomParticipant.role` `"member"` / `"viewer"`; the API only speaks
@@ -352,19 +377,19 @@ send cursors, the laser and their viewport.
 | `POST /room` | user | Create a room (you become its owner) |
 | `POST /room/join` | user | Request to join by share code or view code: creates a **pending** request with the code's `role` (also returned). Asking again with the other code while pending switches the role. If you were denied less than 10 minutes ago, returns `429`. |
 | `GET /rooms` | user | Owned and joined rooms, with `status`, `role`, `pendingCount`, `memberCount`. Owners also get `shareCode` and `viewCode` (older rooms get a `viewCode` here on first read). |
-| `GET /room/:roomId` | member | Every stored row, erased ones included (tests and tools; the canvas doesn't use it) |
+| `GET /room/:roomId?before=&limit=` | member | Every stored row, erased ones included, newest first, a page at a time: `{ messages, next }`. Pass `next` as `before` for the following (older) page; `null` means that was the last. `limit` defaults to 1000, at most 5000. Tests and tools only; the canvas loads `/shapes`. |
 | `GET /room/:roomId/shapes?after=&limit=` | member | The live shapes, oldest first, a page at a time: `{ shapes: string[], next }`. Pass `next` as `after` for the following page; `null` means that was the last. `limit` defaults to 1000, at most 5000. |
 | `GET /room/:roomId/comments` | member | Every comment, oldest first (up to 5000): `{ comments, me: { id, owner } }`. Each comment is `{ id, shapeId, parentId, body, author: { id, username }, createdAt, resolved, resolvedBy, resolvedAt, mentions: { id, username }[] }`, the same shape the WebSocket sends. `me` says what the caller may delete. Also `people` (the owner and approved members: who can be @mentioned) and `unread` (ids of comments mentioning the caller that they haven't seen). |
 | `POST /room/:roomId/mentions/read` | member | Body `{ commentIds?: string[] }`: marks the caller's mentions in those comments as seen (all of them in the room if left out). Returns `{ unread }`, what's still unseen. |
-| `DELETE /room/:roomId/delete` | owner | Delete the room, with its shapes, members and comments |
-| `POST /room/:roomId/leave` | member | Leave the room |
+| `DELETE /room/:roomId/delete` | owner | Delete the room. Its shapes, members, comments and mentions go with it, by cascade. |
+| `POST /room/:roomId/leave` | member or pending | Leave the room, or withdraw a request |
 | `GET /room/:roomId/members` | owner | Pending and approved members, with `role` |
 | `POST /room/:roomId/members/:userId/role` | owner | Body `{ role: "editor" \| "viewer" }`, for a pending or approved member. Open canvases switch within about 2s. `400` bad role, `404` not a member. |
 | `POST /room/:roomId/requests/:userId/:decision` | owner | `decision` is `approve` or `deny` |
 | `DELETE /room/:roomId/members/:userId` | owner | Remove a member (they are kicked live within about 2s) |
 | `POST /room/:roomId/share-code/reset` | owner | Issue a new share code. Existing members keep access. |
 | `POST /room/:roomId/view-code/reset` | owner | Issue a new view-only code. Existing members keep access. |
-| `GET /chats/:slug` | member | Shape history for the room |
+| `GET /chats/:slug` | member | The room's `{ id, slug }` by name. `404` for anyone else, since names can be guessed. |
 
 CORS allows only listed origins, with credentials on. Set the list with
 `CORS_ORIGINS` (comma-separated).
@@ -496,6 +521,13 @@ restores nothing then.
   - No destructive renames. Add a new column, backfill it, and drop the old
     one in a later release.
 - `pnpm dev:local` runs `prisma migrate deploy` on every start.
+- **Deletes cascade in the schema** (`onDelete: Cascade`). A room takes its
+  participants, shapes (`Chat`), comments and their mentions. A comment
+  takes its replies (`Comment.parent`) and its mentions. Delete the parent
+  row and let the database do the rest; don't list related tables in code.
+  A new table that belongs to a room or a comment gets a relation with
+  `onDelete: Cascade`. Relations to `User` don't cascade: deleting an
+  account must not quietly take other people's rooms with it.
 
 ## Security rules
 
