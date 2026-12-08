@@ -151,6 +151,38 @@ draws the pins (`setCommentPins()`) and reports clicks on them and on
 shapes with the Comment tool as `comment-open` and `comment-new` events. It
 reports shapes that are gone as `comment-missing`.
 
+**@mentions** are stored by user id in `CommentMention`, one row per person
+per comment, with `readAt`. Usernames aren't unique and may contain spaces,
+so a mention is never parsed out of the text. The composer's @ list inserts
+`@username` and records the id. On post, only people still named in the text
+are sent. The panel highlights `@username` for each mentioned person, and
+mentions of the reader stand out. A comment's mentions go with it when it is
+deleted.
+
+**Unread badge.** The Comment tool counts the reader's unread mentions:
+`unread` from the load, plus mentions arriving live. Opening the panel counts
+as seeing them: the threads are flagged "Mentions you" while it stays open,
+and `POST .../mentions/read` clears them on the server, so the badge doesn't
+come back on another device.
+
+## Export
+
+`exportFile(format)` in `Game` exports the selection, or the area of the
+selected frames, or everything (`exportArea()`). It draws with the normal
+drawing code (`drawExport()`), always at full detail: none of the zoomed-out
+shortcuts apply.
+
+- **PNG** is a 2x bitmap on the canvas background.
+- **SVG** draws onto `SvgContext` (`draw/svgContext.ts`), a stand-in for
+  `CanvasRenderingContext2D` that writes SVG. The output is vector paths and
+  real text at 1 unit = 1px, with the Latin subsets of the fonts used
+  inlined as data URLs. It implements only what the drawing code uses. If
+  drawing code starts using another context method, add it there, or SVG
+  export breaks. Clip, opacity and shadow on text go on a wrapping `<g>`.
+- **PDF** (`draw/pdf.ts`, no library) is one page the size of the area, at
+  96 px to the inch, holding the 2x bitmap deflated: exact, but not vector.
+- With one frame exported, its name goes in the file name.
+
 ## Data model: the shape `Payload`
 
 Each shape is a JSON `Payload` stored whole in `Chat.message`, one row per shape:
@@ -300,7 +332,8 @@ send cursors, the laser and their viewport.
 | `GET /rooms` | user | Owned and joined rooms, with `status`, `role`, `pendingCount`, `memberCount`. Owners also get `shareCode` and `viewCode` (older rooms get a `viewCode` here on first read). |
 | `GET /room/:roomId` | member | Every stored row, erased ones included (tests and tools; the canvas doesn't use it) |
 | `GET /room/:roomId/shapes?after=&limit=` | member | The live shapes, oldest first, a page at a time: `{ shapes: string[], next }`. Pass `next` as `after` for the following page; `null` means that was the last. `limit` defaults to 1000, at most 5000. |
-| `GET /room/:roomId/comments` | member | Every comment, oldest first (up to 5000): `{ comments, me: { id, owner } }`. Each comment is `{ id, shapeId, parentId, body, author: { id, username }, createdAt, resolved, resolvedBy, resolvedAt }`, the same shape the WebSocket sends. `me` says what the caller may delete. |
+| `GET /room/:roomId/comments` | member | Every comment, oldest first (up to 5000): `{ comments, me: { id, owner } }`. Each comment is `{ id, shapeId, parentId, body, author: { id, username }, createdAt, resolved, resolvedBy, resolvedAt, mentions: { id, username }[] }`, the same shape the WebSocket sends. `me` says what the caller may delete. Also `people` (the owner and approved members: who can be @mentioned) and `unread` (ids of comments mentioning the caller that they haven't seen). |
+| `POST /room/:roomId/mentions/read` | member | Body `{ commentIds?: string[] }`: marks the caller's mentions in those comments as seen (all of them in the room if left out). Returns `{ unread }`, what's still unseen. |
 | `DELETE /room/:roomId/delete` | owner | Delete the room, with its shapes, members and comments |
 | `POST /room/:roomId/leave` | member | Leave the room |
 | `GET /room/:roomId/members` | owner | Pending and approved members, with `role` |
@@ -366,7 +399,7 @@ minutes."
 | `presence-request` | `roomId` | Answered with `presence`. The canvas sends it once it's listening, because it mounts after `subscribed`. |
 | `ping` | none | Answered with `pong`. The client sends one every 5s and treats 12s of silence as a dead link: on bad wifi a socket can go quiet without ever closing. |
 | `viewport` | `roomId`, `x`, `y`, `scale`, `width`, `height` | This client's view (the `current` transform and canvas size), sent when it changes, at most every 100ms. Validated, kept per connection for `presence`, **relayed only, never stored**. |
-| `comment` | `roomId`, `id`, `op`, and per op: `add` `body`, then `shapeId` (a new thread) or `parentId` (a reply); `resolve` `resolved: boolean`; `delete` | Comments. Any subscribed connection, **viewers included**: commenting doesn't change the drawing. `id` is client-made: a re-sent `add` is stored once and confirmed again. `body` is trimmed, 1 to 2000 characters. A thread's `shapeId` must be a shape of the room (erased counts: undo brings it back); a reply's parent must be a root comment in the room, and the reply takes its shape. Resolve and reopen apply to roots, by anyone. Delete only by the author or the room's owner; a root takes its replies. Counts against the write limit. |
+| `comment` | `roomId`, `id`, `op`, and per op: `add` `body`, then `shapeId` (a new thread) or `parentId` (a reply), and optionally `mentions` (user ids, at most 20); `resolve` `resolved: boolean`; `delete` | Comments. Any subscribed connection, **viewers included**: commenting doesn't change the drawing. `id` is client-made: a re-sent `add` is stored once and confirmed again. `body` is trimmed, 1 to 2000 characters. A thread's `shapeId` must be a shape of the room (erased counts: undo brings it back); a reply's parent must be a root comment in the room, and the reply takes its shape. `mentions` keeps only members of the room other than the author; anything else is dropped quietly. Resolve and reopen apply to roots, by anyone. Delete only by the author or the room's owner; a root takes its replies. Counts against the write limit. |
 | `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
 ### Server to client

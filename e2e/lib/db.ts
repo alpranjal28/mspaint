@@ -60,6 +60,7 @@ export function insertStoredShape(roomId: number, payload: Stored) {
 export function deleteTestAccounts(): number {
   const users = `select id from "User" where email like ${lit("%@" + TEST_EMAIL_DOMAIN)}`;
   const rooms = `select id from "Room" where "adminId" in (${users})`;
+  sql(`delete from "CommentMention" where "roomId" in (${rooms}) or "userId" in (${users}) or "commentId" in (select id from "Comment" where "roomId" in (${rooms}) or "userId" in (${users}))`);
   sql(`delete from "Comment" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "Chat" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "RoomParticipant" where "roomId" in (${rooms}) or "userId" in (${users})`);

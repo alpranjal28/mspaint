@@ -282,6 +282,7 @@ const commentSelect = {
   createdAt: true,
   userId: true,
   user: { select: { username: true } },
+  mentions: { select: { userId: true, user: { select: { username: true } } } },
 } as const;
 type CommentRow = {
   id: string;
@@ -294,7 +295,10 @@ type CommentRow = {
   createdAt: Date;
   userId: string;
   user: { username: string };
+  mentions: { userId: string; user: { username: string } }[];
 };
+/** At most this many people @mentioned in one comment. */
+const MENTIONS_MAX = 20;
 
 /** What clients see of a comment (the HTTP API sends the same shape). */
 async function commentOut(c: CommentRow) {
@@ -311,6 +315,7 @@ async function commentOut(c: CommentRow) {
     resolved: c.resolved,
     resolvedBy: resolver?.username ?? null,
     resolvedAt: c.resolvedAt?.toISOString() ?? null,
+    mentions: c.mentions.map((m) => ({ id: m.userId, username: m.user.username })),
   };
 }
 
@@ -579,8 +584,32 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
           const shape = await prismaClient.chat.findFirst({ where: { roomId, shapeId }, select: { id: true } });
           if (!shape) return fail("That shape isn't in this room");
         }
+        // @mentions: user ids picked in the composer. Only members of the
+        // room (never the author) are kept; anything else is dropped quietly.
+        const raw: unknown[] = Array.isArray(parsedData.mentions) ? parsedData.mentions : [];
+        const asked: string[] = [...new Set(raw.filter((m): m is string => typeof m === "string"))].slice(0, MENTIONS_MAX);
+        let mentioned: string[] = [];
+        if (asked.length) {
+          const room = await prismaClient.room.findUnique({
+            where: { id: roomId },
+            select: {
+              adminId: true,
+              participants: { where: { status: "approved", userId: { in: asked } }, select: { userId: true } },
+            },
+          });
+          const members = new Set([room?.adminId, ...(room?.participants.map((p) => p.userId) ?? [])]);
+          mentioned = asked.filter((m) => m !== userId && members.has(m));
+        }
         const row = await prismaClient.comment.create({
-          data: { id, roomId, shapeId, parentId, userId, body },
+          data: {
+            id,
+            roomId,
+            shapeId,
+            parentId,
+            userId,
+            body,
+            mentions: { create: mentioned.map((m) => ({ userId: m, roomId })) },
+          },
           select: commentSelect,
         });
         return toRoom(roomId, { type: "comment", roomId, comment: await commentOut(row) });
@@ -611,8 +640,12 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
           const room = await prismaClient.room.findUnique({ where: { id: roomId }, select: { adminId: true } });
           if (room?.adminId !== userId) return fail("Only its author or the room's owner can delete it");
         }
-        // A thread goes with its replies.
-        await prismaClient.comment.deleteMany({ where: { roomId, OR: [{ id }, { parentId: id }] } });
+        // A thread goes with its replies (and their mentions).
+        const gone = { roomId, OR: [{ id }, { parentId: id }] };
+        await prismaClient.$transaction([
+          prismaClient.commentMention.deleteMany({ where: { comment: gone } }),
+          prismaClient.comment.deleteMany({ where: gone }),
+        ]);
         return toRoom(roomId, { type: "comment-deleted", roomId, id });
       }
       return;

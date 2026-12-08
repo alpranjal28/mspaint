@@ -132,3 +132,56 @@ test("comments: viewers can comment too", async ({ page, browser }) => {
   await expect.poll(() => pinShown(page), "the owner sees the pin").toBe(true);
   await ctx.close();
 });
+
+test("comments: @mention someone; they get a badge until they look", async ({ page, browser }) => {
+  test.setTimeout(60_000);
+  const { user: alice, room } = await newCanvas(page);
+  await page.keyboard.press("r");
+  await drag(page, [300, 200], [500, 350]);
+  const bob = await signup("bob");
+  await req("POST", "/room/join", bob.token, { code: room.shareCode });
+  await req("POST", `/room/${room.id}/requests/${bob.userId}/approve`, alice.token);
+  const ctx = await browser.newContext({ viewport: { width: 1200, height: 760 } });
+  await signInContext(ctx, bob);
+  const bobPage = await ctx.newPage();
+  await gotoCanvas(bobPage, room.id);
+  const badge = bobPage.locator("button[aria-label='Comment']:visible [data-badge]");
+  await expect(badge).toHaveCount(0);
+
+  await test.step("typing @ offers the room's people; picking one mentions them", async () => {
+    await page.reload(); // knows bob is a member now
+    await page.locator("canvas").waitFor();
+    await page.waitForTimeout(600);
+    await page.keyboard.press("c");
+    await page.mouse.click(400, 275);
+    await page.keyboard.type("Hey @b");
+    const list = page.getByRole("listbox", { name: "Mention someone" });
+    await expect(list.getByRole("option")).toHaveText(["bob"]);
+    await page.keyboard.press("Enter");
+    await page.keyboard.type("can you check?");
+    await expect(page.getByRole("textbox", { name: "New comment" })).toHaveValue("Hey @bob can you check?");
+    await page.keyboard.press("Enter");
+    const mention = page.getByRole("article").locator("[data-mention]");
+    await expect(mention).toHaveText("@bob");
+  });
+
+  await test.step("bob gets a badge on the Comment tool, live, and it lasts a reload", async () => {
+    await expect(badge).toHaveText("1");
+    await bobPage.reload();
+    await bobPage.locator("canvas").waitFor();
+    await expect(badge).toHaveText("1");
+  });
+
+  await test.step("opening comments clears it, and flags the thread", async () => {
+    await bobPage.keyboard.press("c");
+    const panel = bobPage.getByRole("region", { name: "Comments" });
+    await expect(panel.getByRole("article")).toContainText("Mentions you");
+    await expect(panel.locator(`[data-mention='${bob.userId}']`)).toHaveText("@bob");
+    await expect(badge).toHaveCount(0);
+    await bobPage.reload();
+    await bobPage.locator("canvas").waitFor();
+    await bobPage.waitForTimeout(800);
+    await expect(badge, "read on the server too").toHaveCount(0);
+  });
+  await ctx.close();
+});

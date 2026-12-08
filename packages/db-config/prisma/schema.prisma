@@ -25,6 +25,7 @@ model User {
   participantIn RoomParticipant[]
   Chats         Chat[]
   comments      Comment[]
+  mentions      CommentMention[]
 }
 
 model Room {
@@ -100,9 +101,27 @@ model Comment {
   updatedAt    DateTime  @updatedAt
   room         Room      @relation(fields: [roomId], references: [id])
   user         User      @relation(fields: [userId], references: [id])
+  mentions     CommentMention[]
 
   // Loading a room's comments, oldest first.
   @@index([roomId, createdAt])
+}
+
+// Someone @mentioned in a comment, and whether they've seen it (the unread
+// badge on the Comment tool). Only room members are ever mentioned.
+model CommentMention {
+  id        Int       @id @default(autoincrement())
+  commentId String
+  userId    String
+  roomId    Int
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+  comment   Comment   @relation(fields: [commentId], references: [id])
+  user      User      @relation(fields: [userId], references: [id])
+
+  @@unique([commentId, userId])
+  // "My unread mentions in this room."
+  @@index([userId, roomId, readAt])
 }
 
 // ToDo: shapes schema with relations, add relations, make strict

@@ -270,11 +270,12 @@ Duplicating shapes together with a connector attaches the copy to the copies.
 
 Bottom right on desktop, bottom centre on phones. Left to right: To front /
 To back, Group / Ungroup (with a selection), Undo, Redo, Grid, zoom (−,
-level, +), Fit, Re-center, Export, Present (when the room has frames), Live.
+level, +), Fit, Re-center, Export (and its "Export as" chevron: PNG, SVG or PDF, each with
+a one-line hint), Present (when the room has frames), Live.
 
 - It must fit a 360px phone without scrolling. Below `md`, spacing tightens
   and Grid, Re-center and Present are left out (Fit and the 100% reset cover
-  Re-center). Labels show from 1440px only, where the widest bar fits with
+  Re-center, which shows only from `lg`). Labels show from 1440px only, where the widest bar fits with
   them; below that the buttons are icons with tooltips. On a phone, a
   selection makes the bar scroll sideways rather than run off-screen.
   `layout.spec.ts` checks the widest bar. Check the width before adding a
@@ -478,6 +479,15 @@ where no other shape is. Viewers can comment.
 - **Writing:** `Enter` posts, `Shift+Enter` adds a new line, and `Esc` clears
   the box, or cancels when it's empty. The text stays until the server has
   it, and failures show under the box in vermilion.
+- **@mentions:** typing `@` in a comment box lists the room's people
+  (names that start with the text first, at most six). Arrow keys move
+  through the list, `Enter` or `Tab` picks and `Esc` closes. In posted
+  comments a mention is sun text, and a mention of you is a sun chip with
+  ink text.
+- **Unread badge:** a vermilion count ("9+" past nine) on the Comment tool's
+  corner for mentions you haven't seen. Opening the panel clears it and
+  marks those threads "Mentions you" (a small vermilion pill) until you close
+  it.
 - **Deleting** is for the author and the room's owner. A bin appears on
   hover, and a two-step inline confirm follows: "Delete the thread and its
   replies?" / Delete / Keep.

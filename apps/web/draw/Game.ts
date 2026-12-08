@@ -1,4 +1,8 @@
 import { Tools } from "../components/Canvas";
+import { SvgContext, embeddedFonts } from "./svgContext";
+import { canvasToPdf } from "./pdf";
+
+export type ExportFormat = "png" | "svg" | "pdf";
 import type { RoomConnection } from "./connection";
 import {
   loadShapes,
@@ -4199,9 +4203,11 @@ export class Game {
    * everything. Drawn by the same code as the canvas, on its background.
    * Null when there's nothing to export.
    */
-  public exportPng(): Promise<Blob | null> {
-    // Selected frames export as what's in them: their area exactly, clipped,
-    // without the frame's own border and name.
+  /**
+   * What an export covers: the selection or everything, with a margin. Only
+   * frames selected: exactly their area, clipped, without the frames.
+   */
+  private exportArea() {
     const frames = this.selection.selectedShapes.filter((s) => isFrame(s.shape));
     const frameOnly = frames.length > 0 && frames.length === this.selection.selectedShapes.length;
     const picked = new Set(this.selection.selectedShapes.map((s) => s.id));
@@ -4220,7 +4226,7 @@ export class Game {
         (s) => (!picked.size || picked.has(s.id)) && (s.function === "draw" || s.function === "move")
       );
       const bounds = this.contentBounds(shapes);
-      if (!bounds) return Promise.resolve(null);
+      if (!bounds) return null;
       // Room for frame names, which sit above their frames.
       const nameRoom = shapes.some((s) => isFrame(s.shape)) ? FRAME_TAG_H + FRAME_TAG_GAP : 0;
       minX = bounds.minX - EXPORT_PADDING;
@@ -4228,32 +4234,34 @@ export class Game {
       maxX = bounds.maxX + EXPORT_PADDING;
       maxY = bounds.maxY + EXPORT_PADDING;
     }
-    const w = maxX - minX;
-    const h = maxY - minY;
-    const scale = Math.min(EXPORT_SCALE, EXPORT_MAX_PX / Math.max(w, h));
+    // Frames under everything, as on the canvas.
+    shapes = [...shapes.filter((s) => isFrame(s.shape)), ...shapes.filter((s) => !isFrame(s.shape))];
+    // One frame: its name makes a good file name.
+    const name = frames.length === 1 && frameOnly ? frameName(frames[0]!) : null;
+    return { shapes, minX, minY, w: maxX - minX, h: maxY - minY, frameOnly, name };
+  }
 
-    const out = document.createElement("canvas");
-    out.width = Math.ceil(w * scale);
-    out.height = Math.ceil(h * scale);
-    const ctx = out.getContext("2d")!;
+  /** Draws an export area onto `ctx` (a canvas, or an SvgContext), at `scale`. */
+  private drawExport(ctx: CanvasRenderingContext2D, area: NonNullable<ReturnType<Game["exportArea"]>>, scale: number) {
+    const { minX, minY, w, h } = area;
     ctx.fillStyle = `rgb(${CANVAS_RGB.join(",")})`;
-    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.fillRect(0, 0, w * scale, h * scale);
     ctx.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
     ctx.lineCap = "round";
     ctx.lineJoin = "round";
-
-    // Draw with the normal drawing code, pointed at the export canvas.
+    // Draw with the normal drawing code, pointed at the export, in full:
+    // none of the zoomed-out shortcuts the screen may be using right now.
     const screen = this.ctx;
+    const lod = this.lodStep;
     this.ctx = ctx;
-    if (frameOnly) {
+    this.lodStep = 0;
+    if (area.frameOnly) {
       ctx.beginPath();
       ctx.rect(minX, minY, w, h);
       ctx.clip();
     }
-    // Frames under everything, as on the canvas.
-    shapes = [...shapes.filter((s) => isFrame(s.shape)), ...shapes.filter((s) => !isFrame(s.shape))];
     try {
-      for (const s of shapes) {
+      for (const s of area.shapes) {
         const color = this.styleOf(s).color;
         ctx.lineWidth = this.drawnWidth(s);
         ctx.strokeStyle = color;
@@ -4263,8 +4271,55 @@ export class Game {
       }
     } finally {
       this.ctx = screen;
+      this.lodStep = lod;
     }
-    return new Promise((resolve) => out.toBlob(resolve, "image/png"));
+  }
+
+  /** The export as a 2x bitmap. */
+  private exportCanvas(area: NonNullable<ReturnType<Game["exportArea"]>>) {
+    const scale = Math.min(EXPORT_SCALE, EXPORT_MAX_PX / Math.max(area.w, area.h));
+    const out = document.createElement("canvas");
+    out.width = Math.ceil(area.w * scale);
+    out.height = Math.ceil(area.h * scale);
+    this.drawExport(out.getContext("2d")!, area, scale);
+    return out;
+  }
+
+  /**
+   * The selection (or a frame's area, or everything) as a file:
+   * - png: a 2x bitmap;
+   * - svg: vectors and real text, at 1 unit = 1px, with the fonts inlined;
+   * - pdf: one page the size of the area (96 px to the inch), holding the 2x
+   *   bitmap losslessly.
+   * Null on an empty board. `name` is the frame's name when exporting one frame.
+   */
+  public async exportFile(format: ExportFormat): Promise<{ blob: Blob; name: string | null } | null> {
+    if (this.editor) this.commitTextEditor();
+    const area = this.exportArea();
+    if (!area) return null;
+    if (format === "svg") {
+      const svg = new SvgContext(area.w, area.h);
+      // A file opened elsewhere has no page fonts by these names: say what
+      // kind of font each is, in case embedding them fails.
+      const families = [this.fontFamily, this.handFamily];
+      this.fontFamily = `${families[0]}, system-ui, sans-serif`;
+      try {
+        this.drawExport(svg as unknown as CanvasRenderingContext2D, area, 1);
+      } finally {
+        [this.fontFamily, this.handFamily] = families as [string, string];
+      }
+      const style = await embeddedFonts(svg.fontsUsed);
+      return { blob: new Blob([svg.toSvg(style)], { type: "image/svg+xml" }), name: area.name };
+    }
+    const out = this.exportCanvas(area);
+    if (format === "pdf") return { blob: await canvasToPdf(out, area.w * 0.75, area.h * 0.75), name: area.name };
+    const blob = await new Promise<Blob | null>((resolve) => out.toBlob(resolve, "image/png"));
+    return blob && { blob, name: area.name };
+  }
+
+  /** The export as PNG (see exportFile). */
+  public async exportPng(): Promise<Blob | null> {
+    return (await this.exportFile("png"))?.blob ?? null;
   }
 
   private findTextAt(pos: { x: number; y: number }): Payload | undefined {

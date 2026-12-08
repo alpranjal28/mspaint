@@ -252,12 +252,32 @@ export interface RoomComment {
   resolved: boolean;
   resolvedBy: string | null;
   resolvedAt: string | null;
+  /** People @mentioned (room members), by id: usernames aren't unique. */
+  mentions?: Person[];
 }
+
+export type Person = { id: string; username: string };
 
 /** A room's comments, oldest first, and who's asking (for delete rights). Throws on failure. */
 export function fetchComments(roomId: number) {
-  return authedRequest<{ comments: RoomComment[]; me: { id: string; owner: boolean } }>({
+  return authedRequest<{
+    comments: RoomComment[];
+    me: { id: string; owner: boolean };
+    /** Who can be @mentioned: the owner and approved members. */
+    people: Person[];
+    /** Comments mentioning me that I haven't seen. */
+    unread: string[];
+  }>({
     method: "GET",
     url: `/room/${roomId}/comments`,
+  });
+}
+
+/** Marks my @mentions in these comments (or all, in this room) as seen. */
+export function markMentionsRead(roomId: number, commentIds?: string[]) {
+  return authedRequest<{ unread: string[] }>({
+    method: "POST",
+    url: `/room/${roomId}/mentions/read`,
+    data: commentIds ? { commentIds } : {},
   });
 }

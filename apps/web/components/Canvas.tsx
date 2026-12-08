@@ -43,8 +43,8 @@ import {
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { Game, STICKY_DEFAULT_COLOR } from "../draw/Game";
-import { fetchComments, type RoomComment } from "../draw/http";
+import { Game, STICKY_DEFAULT_COLOR, type ExportFormat } from "../draw/Game";
+import { fetchComments, markMentionsRead, type Person, type RoomComment } from "../draw/http";
 import { CommentsPanel } from "./CommentsPanel";
 import type { LinkState, RoomConnection } from "../draw/connection";
 import { Spinner } from "./ui/PageLoader";
@@ -204,28 +204,40 @@ function ToolButton({
   active,
   onSelect,
   showLabel = false,
+  badge = 0,
 }: {
   def: ToolDef;
   active: boolean;
   onSelect: (t: Tools) => void;
   showLabel?: boolean;
+  /** A count on the corner (unread mentions on Comment); 0 hides it. */
+  badge?: number;
 }) {
   const Icon = def.icon;
   return (
     <button
       type="button"
       onClick={() => onSelect(def.tool)}
-      title={`${def.label} (${def.shortcut})`}
+      title={badge ? `${def.label} (${def.shortcut}): ${badge} new mention${badge === 1 ? "" : "s"}` : `${def.label} (${def.shortcut})`}
       aria-label={def.label}
+      aria-description={badge ? `${badge} unread mention${badge === 1 ? "" : "s"}` : undefined}
       aria-keyshortcuts={def.shortcut}
       aria-pressed={active}
-      className={`flex h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium transition-colors ${
+      className={`relative flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium transition-colors ${
         active
           ? "bg-sun text-ink"
           : "text-white/70 hover:bg-white/10 hover:text-white"
       }`}
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />
+      {badge > 0 && (
+        <span
+          data-badge
+          className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-vermilion px-1 text-[10px] font-bold leading-none text-white ring-2 ring-slate-panel"
+        >
+          {badge > 9 ? "9+" : badge}
+        </span>
+      )}
       {/* Only where the labelled bar fits between Rooms and the people list. */}
       {showLabel && <span className="hidden min-[1640px]:inline">{def.label}</span>}
     </button>
@@ -388,6 +400,96 @@ function LockButton({ locked, onToggle }: { locked: boolean; onToggle: () => voi
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />
     </button>
+  );
+}
+
+const EXPORT_FORMATS: { format: ExportFormat; label: string; hint: string }[] = [
+  { format: "png", label: "PNG image", hint: "Pixels, at 2x" },
+  { format: "svg", label: "SVG", hint: "Vectors: sharp at any size, editable" },
+  { format: "pdf", label: "PDF", hint: "One page, to print or send" },
+];
+
+/** The chevron beside Export: the same export, in another format. */
+function ExportChooser({ onExport }: { onExport: (f: ExportFormat) => void }) {
+  const [at, setAt] = useState<{ right: number; bottom: number } | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!at) return;
+    list.current?.querySelector<HTMLElement>("[role='menuitem']")?.focus();
+    const outside = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!list.current?.contains(t) && !trigger.current?.contains(t)) setAt(null);
+    };
+    const away = () => setAt(null);
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("resize", away);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("resize", away);
+    };
+  }, [at]);
+  const open = () => {
+    const r = trigger.current?.getBoundingClientRect();
+    // Above the action bar, right edges lined up.
+    if (r) setAt({ right: Math.max(8, window.innerWidth - r.right), bottom: window.innerHeight - r.top + 8 });
+  };
+  const onKey = (e: React.KeyboardEvent) => {
+    const items = [...(list.current?.querySelectorAll<HTMLElement>("[role='menuitem']") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } else if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      setAt(null);
+      trigger.current?.focus();
+    }
+  };
+  return (
+    <>
+      <button
+        ref={trigger}
+        type="button"
+        onClick={() => (at ? setAt(null) : open())}
+        aria-label="Export as"
+        title="Export as PNG, SVG or PDF"
+        aria-haspopup="menu"
+        aria-expanded={!!at}
+        className="-ml-1 flex h-10 w-5 shrink-0 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+      >
+        <ChevronDown className="h-3.5 w-3.5" strokeWidth={2.5} />
+      </button>
+      {at &&
+        createPortal(
+          <div
+            ref={list}
+            role="menu"
+            aria-label="Export as"
+            onKeyDown={onKey}
+            style={{ right: at.right, bottom: at.bottom }}
+            className={`${PANEL} fixed z-50 w-64 flex-col items-stretch`}
+          >
+            {EXPORT_FORMATS.map((f) => (
+              <button
+                key={f.format}
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAt(null);
+                  onExport(f.format);
+                }}
+                className="flex flex-col items-start rounded-lg px-3 py-2 text-left transition-colors hover:bg-white/10 focus:bg-white/10 focus:outline-none"
+              >
+                <span className="text-sm font-semibold text-white">{f.label}</span>
+                <span className="text-xs text-white/55">{f.hint}</span>
+              </button>
+            ))}
+          </div>,
+          document.body
+        )}
+    </>
   );
 }
 
@@ -910,6 +1012,13 @@ export default function Canvas({
   const [commentHint, setCommentHint] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const [missingShapes, setMissingShapes] = useState<Set<string>>(new Set());
+  const [people, setPeople] = useState<Person[]>([]);
+  // Comments that mention me, not yet seen: the badge on the Comment tool.
+  const [unread, setUnread] = useState<Set<string>>(new Set());
+  // Those seen in this opening of the panel: flagged "Mentions you" until it closes.
+  const [fresh, setFresh] = useState<Set<string>>(new Set());
+  const meRef = useRef(me);
+  meRef.current = me;
   // Writes waiting for the server's word, by comment id.
   const commentWaits = useRef(
     new Map<string, { done: () => void; fail: (message: string) => void; timer: number }>()
@@ -939,13 +1048,20 @@ export default function Canvas({
   }, [game]);
 
   /** Downloads the selection, or the whole board, as a PNG. */
-  const exportImage = async () => {
-    const blob = await gameRef.current?.exportPng();
-    if (!blob) return; // empty board
-    const url = URL.createObjectURL(blob);
+  /** Downloads the selection, a frame's area, or the whole board. */
+  const exportImage = async (format: ExportFormat = "png") => {
+    const file = await gameRef.current?.exportFile(format);
+    if (!file) return; // empty board
+    // One frame: its name in the file name ("draw-app-room-12-user-flow.svg").
+    const slug = file.name
+      ?.toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 40);
+    const url = URL.createObjectURL(file.blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `draw-app-room-${roomId}.png`;
+    a.download = `draw-app-room-${roomId}${slug ? `-${slug}` : ""}.${format}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -1040,9 +1156,9 @@ export default function Canvas({
       commentWaits.current.set(id, { done, fail, timer });
     });
 
-  const postComment = async (body: string, to: { shapeId: string } | { parentId: string }) => {
+  const postComment = async (body: string, to: { shapeId: string } | { parentId: string }, mentions: string[] = []) => {
     const id = crypto.randomUUID();
-    await commentWrite(id, { op: "add", body, ...to });
+    await commentWrite(id, { op: "add", body, ...to, ...(mentions.length && { mentions }) });
     if ("shapeId" in to) setCommentDraft(null);
   };
 
@@ -1056,6 +1172,8 @@ export default function Canvas({
         if (cancelled) return;
         setComments(data.comments);
         setMe(data.me);
+        setPeople(data.people ?? []);
+        setUnread(new Set(data.unread ?? []));
         setCommentsLoaded(true);
       },
       () => !cancelled && setCommentsLoaded(true)
@@ -1064,6 +1182,22 @@ export default function Canvas({
       cancelled = true;
     };
   }, [roomId, linkOpen]);
+
+  // Opening the panel shows what mentions me, which counts as seeing it:
+  // flag those threads for now, and clear the badge (here and on the server).
+  useEffect(() => {
+    if (!commentsOpen || !unread.size) return;
+    const ids = [...unread];
+    setFresh((f) => new Set([...f, ...ids]));
+    setUnread(new Set());
+    // Keep resolved threads that mention me in view, too.
+    if (comments.some((c) => ids.includes(c.id) && (c.resolved || comments.find((r) => r.id === c.parentId)?.resolved)))
+      setShowResolved(true);
+    markMentionsRead(roomId, ids).catch(() => setUnread((u) => new Set([...u, ...ids])));
+  }, [commentsOpen, unread, roomId, comments]);
+  useEffect(() => {
+    if (!commentsOpen) setFresh(new Set());
+  }, [commentsOpen]);
 
   // The comment tool opens the panel.
   useEffect(() => {
@@ -1161,9 +1295,16 @@ export default function Canvas({
             setGrouping({ canGroup: !!event.canGroup, canUngroup: !!event.canUngroup });
           } else if (event.type === "comment") {
             const c = event.comment as RoomComment;
+            const myId = meRef.current?.id;
             setComments((list) => {
               const i = list.findIndex((x) => x.id === c.id);
-              if (i < 0) return [...list, c];
+              if (i < 0) {
+                // Someone mentioned me just now.
+                if (myId && c.author.id !== myId && c.mentions?.some((m) => m.id === myId)) {
+                  setUnread((u) => new Set(u).add(c.id));
+                }
+                return [...list, c];
+              }
               const next = list.slice();
               next[i] = c;
               return next;
@@ -1171,7 +1312,11 @@ export default function Canvas({
             settleComment(c.id);
           } else if (event.type === "comment-deleted") {
             const id = event.id as string;
-            setComments((list) => list.filter((c) => c.id !== id && c.parentId !== id));
+            setComments((list) => {
+              const gone = new Set(list.filter((c) => c.id === id || c.parentId === id).map((c) => c.id));
+              setUnread((u) => (u.size ? new Set([...u].filter((x) => !gone.has(x))) : u));
+              return list.filter((c) => !gone.has(c.id));
+            });
             settleComment(id);
           } else if (event.type === "comment-error") {
             settleComment(event.id as string, (event.message as string) || "That didn't work");
@@ -1251,6 +1396,7 @@ export default function Canvas({
       active={selectedTool === def.tool}
       onSelect={setSelectedTool}
       showLabel={showLabel}
+      badge={def.tool === Tools.Comment ? unread.size : 0}
     />
   );
   const item = (i: ToolItem, showLabel = false) =>
@@ -1491,19 +1637,20 @@ export default function Canvas({
             icon={Scan}
           />
           <Divider />
-          {/* Phones: Fit and the 100% reset cover it, and space is short. */}
+          {/* Below lg: Fit and the 100% reset cover it, and space is short. */}
           <ActionButton
             onClick={() => game?.recenterCanvas()}
             label="Re-center"
             icon={LocateFixed}
-            className="hidden md:flex"
+            className="hidden lg:flex"
           />
           <ActionButton
-            onClick={exportImage}
+            onClick={() => exportImage("png")}
             label="Export"
             title="Download as PNG: the selection (a selected frame gives just its area), or everything (Ctrl+Shift+E)"
             icon={Download}
           />
+          <ExportChooser onExport={exportImage} />
           {frameCount > 0 && (
             <ActionButton
               onClick={() => game?.startPresenting()}
@@ -1530,6 +1677,8 @@ export default function Canvas({
           comments={comments}
           loaded={commentsLoaded}
           me={me}
+          people={people}
+          fresh={fresh}
           missing={missingShapes}
           active={commentFocus}
           draft={commentDraft}

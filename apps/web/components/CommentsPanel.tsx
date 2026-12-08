@@ -1,7 +1,7 @@
 "use client";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { Check, MessageCircle, RotateCcw, Trash2, X } from "lucide-react";
-import type { RoomComment } from "../draw/http";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { AtSign, Check, MessageCircle, RotateCcw, Trash2, X } from "lucide-react";
+import type { Person, RoomComment } from "../draw/http";
 import { Spinner } from "./ui/PageLoader";
 
 /** "just now", "5m", "3h", "2d", then the date. */
@@ -15,6 +15,55 @@ function ago(iso: string): string {
 }
 
 export type Thread = { root: RoomComment; replies: RoomComment[] };
+
+/** Who can be @mentioned, and who's reading. */
+const People = createContext<{ people: Person[]; me: { id: string } | null }>({ people: [], me: null });
+
+/** The "@part" being typed just before the caret, if any. */
+function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
+  const m = /(^|\s)@([^@\n]{0,20})$/.exec(text.slice(0, caret));
+  return m ? { start: caret - m[2]!.length - 1, query: m[2]! } : null;
+}
+
+/** A comment's text with its @mentions picked out (yours stand out more). */
+function MentionText({ c }: { c: RoomComment }) {
+  const { me } = useContext(People);
+  const mentions = c.mentions ?? [];
+  if (!mentions.length) return <>{c.body}</>;
+  // Longest names first, so "@Ann Lee" wins over "@Ann".
+  const byName = [...mentions].sort((a, b) => b.username.length - a.username.length);
+  const out: ReactNode[] = [];
+  let rest = c.body;
+  let key = 0;
+  while (rest) {
+    let at = -1;
+    let who: Person | undefined;
+    for (const p of byName) {
+      const i = rest.indexOf(`@${p.username}`);
+      if (i >= 0 && (at < 0 || i < at)) {
+        at = i;
+        who = p;
+      }
+    }
+    if (!who) {
+      out.push(rest);
+      break;
+    }
+    if (at > 0) out.push(rest.slice(0, at));
+    const mine = who.id === me?.id;
+    out.push(
+      <span
+        key={key++}
+        className={mine ? "rounded bg-sun px-1 font-semibold text-ink" : "font-semibold text-sun"}
+        data-mention={who.id}
+      >
+        @{who.username}
+      </span>
+    );
+    rest = rest.slice(at + who.username.length + 1);
+  }
+  return <>{out}</>;
+}
 
 /** Roots with their replies, newest thread first. Replies whose root is gone are dropped. */
 export function threadsOf(comments: RoomComment[]): Thread[] {
@@ -38,10 +87,25 @@ function Composer({
   label: string;
   placeholder: string;
   autoFocus?: boolean;
-  onPost: (body: string) => Promise<void>;
+  onPost: (body: string, mentions: string[]) => Promise<void>;
   onCancel?: () => void;
 }) {
+  const { people, me } = useContext(People);
   const [body, setBody] = useState("");
+  // People picked from the @ list: their ids, by the name inserted.
+  const [picked, setPicked] = useState<Map<string, string>>(new Map());
+  const [query, setQuery] = useState<{ start: number; query: string } | null>(null);
+  const [hi, setHi] = useState(0);
+  const matches = query
+    ? people
+        .filter((p) => p.id !== me?.id && p.username.toLowerCase().includes(query.query.toLowerCase()))
+        .sort(
+          (a, b) =>
+            Number(!a.username.toLowerCase().startsWith(query.query.toLowerCase())) -
+            Number(!b.username.toLowerCase().startsWith(query.query.toLowerCase()))
+        )
+        .slice(0, 6)
+    : [];
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const box = useRef<HTMLTextAreaElement>(null);
@@ -57,15 +121,53 @@ function Composer({
     setBusy(true);
     setError(null);
     try {
-      await onPost(body.trim());
+      // Only people still named in the text: deleting "@bob" un-mentions him.
+      const mentions = [...picked].filter(([, name]) => body.includes(`@${name}`)).map(([id]) => id);
+      await onPost(body.trim(), mentions);
       setBody("");
+      setPicked(new Map());
     } catch (err) {
       setError(err instanceof Error ? err.message : "Couldn't post that");
     } finally {
       setBusy(false);
     }
   };
+  const choose = (p: Person) => {
+    if (!query) return;
+    const caret = box.current?.selectionStart ?? body.length;
+    const insert = `@${p.username} `;
+    const next = body.slice(0, query.start) + insert + body.slice(caret);
+    setBody(next);
+    setPicked((m) => new Map(m).set(p.id, p.username));
+    setQuery(null);
+    caretTo.current = query.start + insert.length;
+  };
+  // After the name goes in, the caret goes after it, before any more typing.
+  const caretTo = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (caretTo.current === null) return;
+    box.current?.focus();
+    box.current?.setSelectionRange(caretTo.current, caretTo.current);
+    caretTo.current = null;
+  }, [body]);
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (matches.length) {
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        setHi((i) => (i + (e.key === "ArrowDown" ? 1 : -1) + matches.length) % matches.length);
+        return;
+      }
+      if (e.key === "Enter" || e.key === "Tab") {
+        e.preventDefault();
+        choose(matches[Math.min(hi, matches.length - 1)]!);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        setQuery(null);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey) {
       e.preventDefault();
       post();
@@ -76,11 +178,18 @@ function Composer({
     }
   };
   return (
-    <div className="space-y-2">
+    <div className="relative space-y-2">
       <textarea
         aria-label={label}
         value={body}
-        onChange={(e) => setBody(e.target.value)}
+        onChange={(e) => {
+          setBody(e.target.value);
+          setQuery(mentionQuery(e.target.value, e.target.selectionStart));
+          setHi(0);
+        }}
+        onBlur={() => window.setTimeout(() => setQuery(null), 150)}
+        aria-autocomplete="list"
+        aria-expanded={matches.length > 0}
         ref={box}
         onKeyDown={onKey}
         rows={body.includes("\n") ? 3 : 2}
@@ -88,6 +197,32 @@ function Composer({
         placeholder={placeholder}
         className="block w-full resize-none rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-white/40 focus:border-sun focus:outline-none"
       />
+      {matches.length > 0 && (
+        <ul
+          role="listbox"
+          aria-label="Mention someone"
+          className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-xl border border-white/10 bg-slate-panel p-1 shadow-2xl shadow-black/50"
+        >
+          {matches.map((p, i) => (
+            <li
+              key={p.id}
+              role="option"
+              aria-selected={i === hi}
+              // mousedown, not click: before the textarea's blur closes the list.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                choose(p);
+              }}
+              onMouseEnter={() => setHi(i)}
+              className={`flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${
+                i === hi ? "bg-white/10 text-white" : "text-white/75"
+              }`}
+            >
+              <AtSign className="h-3.5 w-3.5 text-sun" /> {p.username}
+            </li>
+          ))}
+        </ul>
+      )}
       {error && (
         <p role="alert" className="text-xs text-vermilion">
           {error}
@@ -147,7 +282,9 @@ function CommentRow({
           </button>
         )}
       </p>
-      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-white/85">{c.body}</p>
+      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-white/85">
+        <MentionText c={c} />
+      </p>
       {confirm && (
         <p className="mt-1 flex items-center gap-2 text-xs">
           <span className="text-white/60">{c.parentId ? "Delete this reply?" : "Delete the thread and its replies?"}</span>
@@ -173,6 +310,7 @@ function ThreadCard({
   where,
   gone,
   active,
+  fresh,
   me,
   onFocus,
   onReply,
@@ -183,9 +321,11 @@ function ThreadCard({
   where: string;
   gone: boolean;
   active: boolean;
+  /** It mentions you, and you hadn't seen it when the panel opened. */
+  fresh: boolean;
   me: { id: string; owner: boolean } | null;
   onFocus: () => void;
-  onReply: (body: string) => Promise<void>;
+  onReply: (body: string, mentions: string[]) => Promise<void>;
   onResolve: (resolved: boolean) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
 }) {
@@ -219,6 +359,11 @@ function ThreadCard({
         >
           {gone ? "Deleted shape" : where}
         </button>
+        {fresh && (
+          <span className="shrink-0 rounded-full bg-vermilion px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+            Mentions you
+          </span>
+        )}
         <button
           type="button"
           onClick={resolve}
@@ -259,6 +404,8 @@ export function CommentsPanel({
   comments,
   loaded,
   me,
+  people,
+  fresh,
   missing,
   active,
   draft,
@@ -277,6 +424,9 @@ export function CommentsPanel({
   comments: RoomComment[];
   loaded: boolean;
   me: { id: string; owner: boolean } | null;
+  people: Person[];
+  /** Comments that mention you, new since the panel opened. */
+  fresh: Set<string>;
   /** Shapes that are gone (erased); their threads stay. */
   missing: Set<string>;
   /** The shape whose threads are highlighted. */
@@ -287,7 +437,7 @@ export function CommentsPanel({
   showResolved: boolean;
   describe: (shapeId: string) => string | null;
   onFocus: (shapeId: string) => void;
-  onPost: (body: string, to: { shapeId: string } | { parentId: string }) => Promise<void>;
+  onPost: (body: string, to: { shapeId: string } | { parentId: string }, mentions: string[]) => Promise<void>;
   onResolve: (id: string, resolved: boolean) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
   onCancelDraft: () => void;
@@ -301,6 +451,7 @@ export function CommentsPanel({
   const shown = showResolved ? [...open, ...resolved] : open;
   const where = (shapeId: string) => describe(shapeId) ?? "Deleted shape";
   return (
+    <People.Provider value={{ people, me }}>
     <aside
       role="region"
       aria-label="Comments"
@@ -338,9 +489,9 @@ export function CommentsPanel({
             <Composer
               key={draft}
               label="New comment"
-              placeholder="Add a comment"
+              placeholder="Add a comment. Type @ to mention someone"
               autoFocus
-              onPost={(body) => onPost(body, { shapeId: draft })}
+              onPost={(body, mentions) => onPost(body, { shapeId: draft }, mentions)}
               onCancel={onCancelDraft}
             />
           </section>
@@ -364,9 +515,10 @@ export function CommentsPanel({
               where={where(t.root.shapeId)}
               gone={missing.has(t.root.shapeId)}
               active={active === t.root.shapeId}
+              fresh={[t.root, ...t.replies].some((c) => fresh.has(c.id))}
               me={me}
               onFocus={() => onFocus(t.root.shapeId)}
-              onReply={(body) => onPost(body, { parentId: t.root.id })}
+              onReply={(body, mentions) => onPost(body, { parentId: t.root.id }, mentions)}
               onResolve={(r) => onResolve(t.root.id, r)}
               onDelete={onDelete}
             />
@@ -374,5 +526,6 @@ export function CommentsPanel({
         )}
       </div>
     </aside>
+    </People.Provider>
   );
 }

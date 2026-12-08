@@ -525,7 +525,11 @@ app.get("/room/:roomId/comments", middleware, async (req, res) => {
         id: roomId,
         OR: [{ adminId: userId }, { participants: { some: { userId, status: "approved" } } }],
       },
-      select: { adminId: true },
+      select: {
+        adminId: true,
+        admin: { select: { id: true, username: true } },
+        participants: { where: { status: "approved" }, select: { user: { select: { id: true, username: true } } } },
+      },
     });
     if (!room) {
       res.status(403).json({ message: "Access denied" });
@@ -546,7 +550,12 @@ app.get("/room/:roomId/comments", middleware, async (req, res) => {
         createdAt: true,
         userId: true,
         user: { select: { username: true } },
+        mentions: { select: { userId: true, user: { select: { username: true } } } },
       },
+    });
+    const unread = await prismaClient.commentMention.findMany({
+      where: { userId, roomId, readAt: null },
+      select: { commentId: true },
     });
     const resolverIds = [...new Set(rows.map((r) => r.resolvedById).filter((id): id is string => !!id))];
     const resolvers = new Map(
@@ -565,13 +574,57 @@ app.get("/room/:roomId/comments", middleware, async (req, res) => {
         resolved: c.resolved,
         resolvedBy: c.resolvedById ? (resolvers.get(c.resolvedById) ?? null) : null,
         resolvedAt: c.resolvedAt?.toISOString() ?? null,
+        mentions: c.mentions.map((m) => ({ id: m.userId, username: m.user.username })),
       })),
       // Who's asking: they may delete their own comments, the owner any.
       me: { id: userId, owner: room.adminId === userId },
+      // Who can be @mentioned: the owner and approved members.
+      people: [room.admin, ...room.participants.map((p) => p.user)],
+      // Comments that mention the caller, not yet seen.
+      unread: unread.map((m) => m.commentId),
     });
   } catch (error) {
     console.error("Get comments error:", error);
     res.status(500).json({ message: "Failed to fetch comments" });
+  }
+});
+
+// Marks the caller's @mentions in a room as seen: the given comment ids, or
+// all of them. Answers with what's still unread.
+app.post("/room/:roomId/mentions/read", middleware, async (req, res) => {
+  try {
+    const roomId = Number(req.params.roomId);
+    const ids = req.body?.commentIds;
+    const valid =
+      ids === undefined || (Array.isArray(ids) && ids.length <= 1000 && ids.every((i: unknown) => typeof i === "string"));
+    if (!Number.isInteger(roomId) || !valid) {
+      res.status(400).json({ message: "Invalid request" });
+      return;
+    }
+    const userId = req.user.userId;
+    const room = await prismaClient.room.findFirst({
+      where: {
+        id: roomId,
+        OR: [{ adminId: userId }, { participants: { some: { userId, status: "approved" } } }],
+      },
+      select: { id: true },
+    });
+    if (!room) {
+      res.status(403).json({ message: "Access denied" });
+      return;
+    }
+    await prismaClient.commentMention.updateMany({
+      where: { userId, roomId, readAt: null, ...(ids && { commentId: { in: ids } }) },
+      data: { readAt: new Date() },
+    });
+    const left = await prismaClient.commentMention.findMany({
+      where: { userId, roomId, readAt: null },
+      select: { commentId: true },
+    });
+    res.json({ unread: left.map((m) => m.commentId) });
+  } catch (error) {
+    console.error("Read mentions error:", error);
+    res.status(500).json({ message: "Failed to update mentions" });
   }
 });
 
@@ -606,6 +659,9 @@ app.delete(
 
       // Delete all related records first (due to foreign key constraints)
       await prismaClient.$transaction([
+        prismaClient.commentMention.deleteMany({
+          where: { roomId },
+        }),
         prismaClient.comment.deleteMany({
           where: { roomId },
         }),

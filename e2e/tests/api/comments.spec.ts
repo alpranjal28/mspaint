@@ -105,6 +105,36 @@ test("comments: pinned to shapes, live to the room, resolved and deleted by the 
     expect(await err(), "replies aren't resolved on their own").toBeTruthy();
   });
 
+  await test.step("@mentions: members only, unread until read, per person", async () => {
+    const id = randomUUID();
+    const seen = nextAbout(B, id);
+    // Vic mentions Bob, Alice, himself and Eve (not in the room).
+    V.send({
+      type: "comment", op: "add", roomId: room.id, id, shapeId: "box",
+      body: "@bob @alice what do you think?", mentions: [bob.userId, alice.userId, vic.userId, eve.userId, 42],
+    });
+    const got = (await seen())?.comment;
+    expect(got.mentions.map((m: any) => m.username).sort(), "only other members").toEqual(["alice", "bob"]);
+
+    const load = async (u: typeof bob) => (await req("GET", `/room/${room.id}/comments`, u.token)).body;
+    expect((await load(bob)).unread).toEqual([id]);
+    expect((await load(vic)).unread, "not for the author").toEqual([]);
+    expect((await load(bob)).people.map((p: any) => p.username).sort()).toEqual(["alice", "bob", "vic"]);
+
+    const read = await req("POST", `/room/${room.id}/mentions/read`, bob.token, { commentIds: [id] });
+    expect(read.status).toBe(200);
+    expect(read.body.unread).toEqual([]);
+    expect((await load(bob)).unread).toEqual([]);
+    expect((await load(alice)).unread, "alice hasn't read hers").toEqual([id]);
+    expect((await req("POST", `/room/${room.id}/mentions/read`, alice.token, {})).body.unread).toEqual([]);
+    expect((await req("POST", `/room/${room.id}/mentions/read`, eve.token, {})).status).toBe(403);
+    expect((await req("POST", `/room/${room.id}/mentions/read`, bob.token, { commentIds: "x" })).status).toBe(400);
+
+    const gone = nextAbout(A, id, "comment-deleted");
+    V.send({ type: "comment", op: "delete", roomId: room.id, id });
+    expect(await gone(), "a comment with mentions can be deleted").toBeTruthy();
+  });
+
   await test.step("only its author or the owner deletes a comment; a thread takes its replies", async () => {
     const err = nextAbout(B, thread, "comment-error");
     B.send({ type: "comment", op: "delete", roomId: room.id, id: thread });
