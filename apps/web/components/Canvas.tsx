@@ -29,10 +29,18 @@ import {
   Type,
   Undo2,
   Check,
+  StickyNote,
+  Frame,
+  Presentation,
+  ChevronLeft,
+  ChevronRight,
+  X,
+  Group,
+  Ungroup,
   WifiOff,
   type LucideIcon,
 } from "lucide-react";
-import { Game } from "../draw/Game";
+import { Game, STICKY_DEFAULT_COLOR } from "../draw/Game";
 import type { LinkState, RoomConnection } from "../draw/connection";
 import { Spinner } from "./ui/PageLoader";
 import type { FillStyle } from "../draw/http";
@@ -53,6 +61,8 @@ export enum Tools {
   Diamond = "diamond",
   Triangle = "triangle",
   Laser = "laser",
+  Sticky = "sticky",
+  Frame = "frame",
 }
 
 type ToolDef = { tool: Tools; label: string; icon: LucideIcon; shortcut: string };
@@ -63,6 +73,7 @@ const NAV_TOOLS: ToolDef[] = [
 ];
 const DRAW_TOOLS: ToolDef[] = [
   { tool: Tools.Text, label: "Text", icon: Type, shortcut: "T" },
+  { tool: Tools.Sticky, label: "Sticky note", icon: StickyNote, shortcut: "N" },
   { tool: Tools.Line, label: "Line", icon: Minus, shortcut: "L" },
   { tool: Tools.Arrow, label: "Arrow", icon: ArrowUpRight, shortcut: "A" },
   { tool: Tools.Pencil, label: "Pencil", icon: Pencil, shortcut: "P" },
@@ -75,6 +86,7 @@ const SHAPE_TOOLS: ToolDef[] = [
   { tool: Tools.Ellipse, label: "Ellipse", icon: Circle, shortcut: "O" },
   { tool: Tools.Diamond, label: "Diamond", icon: Diamond, shortcut: "D" },
   { tool: Tools.Triangle, label: "Triangle", icon: Triangle, shortcut: "G" },
+  { tool: Tools.Frame, label: "Frame", icon: Frame, shortcut: "F" },
 ];
 const SHAPE_TOOL_SET = new Set(SHAPE_TOOLS.map((d) => d.tool));
 const ERASE_TOOLS: ToolDef[] = [
@@ -184,7 +196,7 @@ function ToolButton({
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />
       {/* Only where the labelled bar fits between Rooms and the people list. */}
-      {showLabel && <span className="hidden min-[1720px]:inline">{def.label}</span>}
+      {showLabel && <span className="hidden min-[1900px]:inline">{def.label}</span>}
     </button>
   );
 }
@@ -210,6 +222,56 @@ function LockButton({ locked, onToggle }: { locked: boolean; onToggle: () => voi
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />
     </button>
+  );
+}
+
+type PresentState = { name: string; index: number; total: number };
+
+/** Presenting: where we are, and the way through and out. Keys work too. */
+function PresentBar({
+  state,
+  onPrev,
+  onNext,
+  onExit,
+}: {
+  state: PresentState;
+  onPrev: () => void;
+  onNext: () => void;
+  onExit: () => void;
+}) {
+  const step = "flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent";
+  return (
+    <div className="fixed inset-x-3 bottom-4 z-30 flex justify-center md:bottom-6" role="region" aria-label="Presenting">
+      <div className="flex max-w-full items-center gap-1 rounded-full border border-white/10 bg-slate-panel/95 p-1 text-white shadow-2xl shadow-black/40 backdrop-blur select-none">
+        <button type="button" onClick={onPrev} disabled={state.index <= 0} className={step} aria-label="Previous frame" title="Previous (←)">
+          <ChevronLeft className="h-5 w-5" />
+        </button>
+        <span className="min-w-0 truncate px-2 text-sm font-medium" role="status">
+          {state.name}
+          <span className="ml-2 tabular-nums text-white/50">
+            {state.index + 1} / {state.total}
+          </span>
+        </span>
+        <button
+          type="button"
+          onClick={onNext}
+          disabled={state.index >= state.total - 1}
+          className={step}
+          aria-label="Next frame"
+          title="Next (→ or Space)"
+        >
+          <ChevronRight className="h-5 w-5" />
+        </button>
+        <button
+          type="button"
+          onClick={onExit}
+          className="ml-1 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-semibold hover:bg-white/20"
+          title="Stop presenting (Esc)"
+        >
+          <X className="h-4 w-4" /> Exit
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -241,7 +303,8 @@ function ActionButton({
       } ${className}`}
     >
       <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
-      <span className="hidden md:inline">{label}</span>
+      {/* Labels only where the widest bar (a selection, Present) fits with them. */}
+      <span className="hidden min-[1440px]:inline">{label}</span>
     </button>
   );
 }
@@ -342,6 +405,40 @@ function Divider({ vertical = false }: { vertical?: boolean }) {
 }
 
 type ColorTarget = "stroke" | "fill";
+
+/** Colours a note can be: all light enough for its dark text. */
+const NOTE_COLORS = PALETTE.filter((c) => c.name !== "Gray");
+
+/** With the sticky-note tool: just the colour of the next note. */
+function NoteColorPanel({ value, onChange }: { value: string; onChange: (c: string) => void }) {
+  return (
+    <div className={`${PANEL} flex-col`} role="radiogroup" aria-label="Note colour">
+      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+        {NOTE_COLORS.map((c) => (
+          <button
+            key={c.value}
+            type="button"
+            role="radio"
+            onClick={() => onChange(c.value)}
+            title={`${c.name} note`}
+            aria-label={`${c.name} note`}
+            aria-checked={value === c.value}
+            className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
+              value === c.value ? "bg-white/15" : "hover:bg-white/10"
+            }`}
+          >
+            <span
+              className={`h-5 w-5 rounded-[3px] ${
+                value === c.value ? "ring-2 ring-sun ring-offset-2 ring-offset-slate-panel" : ""
+              }`}
+              style={{ backgroundColor: c.value }}
+            />
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 function StylePanel({
   color,
@@ -607,7 +704,21 @@ export default function Canvas({
   const [strokeWidth, setStrokeWidth] = useState(WIDTHS[0]!.value);
   const [fill, setFill] = useState<FillStyle>("none");
   const [fillColor, setFillColor] = useState(PALETTE[0]!.value);
+  // Remembered per browser, like the other working preferences.
+  const [noteColor, setNoteColor] = useState(
+    () => (typeof window !== "undefined" && localStorage.getItem("mspaint:note-color")) || STICKY_DEFAULT_COLOR
+  );
+  const changeNoteColor = (c: string) => {
+    setNoteColor(c);
+    localStorage.setItem("mspaint:note-color", c);
+  };
   const [selectionCount, setSelectionCount] = useState(0);
+  const [grouping, setGrouping] = useState({ canGroup: false, canUngroup: false });
+  // Frames in the room (for Present), and the one on show while presenting.
+  const [frameCount, setFrameCount] = useState(0);
+  const [presenting, setPresenting] = useState<PresentState | null>(null);
+  const presentingRef = useRef(false);
+  presentingRef.current = !!presenting;
   // Remembered per browser: it's a working preference, not part of the room.
   const [gridSnap, setGridSnap] = useState(
     () => typeof window !== "undefined" && localStorage.getItem("mspaint:grid-snap") === "1"
@@ -652,11 +763,17 @@ export default function Canvas({
     game?.setGridSnap(gridSnap);
   }, [game, gridSnap]);
 
+  useEffect(() => {
+    game?.setNoteColor(noteColor);
+  }, [game, noteColor]);
+
   // Single-key tool shortcuts. Game handles undo/redo/delete/duplicate itself.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      // Presenting: Game has the keys (next, previous, Esc).
+      if (presentingRef.current) return;
       if ((e.ctrlKey || e.metaKey) && e.key === "'") {
         e.preventDefault();
         toggleGrid();
@@ -724,7 +841,9 @@ export default function Canvas({
     !readOnly &&
     selectedTool !== Tools.Hand &&
     selectedTool !== Tools.Eraser &&
-    selectedTool !== Tools.Laser;
+    selectedTool !== Tools.Laser &&
+    // Frames have one look: a name and a quiet border.
+    selectedTool !== Tools.Frame;
 
   // View-only: the canvas refuses edits, and the tools that make them go.
   useEffect(() => {
@@ -772,6 +891,19 @@ export default function Canvas({
             setSelectedTool(event.tool as Tools);
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
+            setGrouping({ canGroup: !!event.canGroup, canUngroup: !!event.canUngroup });
+          } else if (event.type === "frames") {
+            setFrameCount((event.frames as unknown[]).length);
+          } else if (event.type === "present") {
+            setPresenting(
+              event.frameId
+                ? {
+                    name: event.name as string,
+                    index: event.index as number,
+                    total: event.total as number,
+                  }
+                : null
+            );
           } else if (event.type === "role") {
             setRole(event.role === "viewer" ? "viewer" : "editor");
           } else if (event.type === "presence") {
@@ -812,7 +944,11 @@ export default function Canvas({
     return () => clearTimeout(t);
   }, [leaveArmed]);
 
-  const fade = isInteracting ? "pointer-events-none opacity-40" : "opacity-100";
+  const fade = presenting
+    ? "pointer-events-none invisible opacity-0"
+    : isInteracting
+      ? "pointer-events-none opacity-40"
+      : "opacity-100";
   const tool = (def: ToolDef, showLabel = false) => (
     <ToolButton
       key={def.tool}
@@ -872,6 +1008,9 @@ export default function Canvas({
         <div
           className={`fixed left-3 top-1/2 z-20 -translate-y-1/2 transition-opacity duration-200 select-none sm:left-6 ${fade}`}
         >
+          {selectedTool === Tools.Sticky ? (
+            <NoteColorPanel value={noteColor} onChange={changeNoteColor} />
+          ) : (
           <StylePanel
             color={color}
             strokeWidth={strokeWidth}
@@ -883,6 +1022,7 @@ export default function Canvas({
             onFill={changeFill}
             onFillColor={changeFillColor}
           />
+          )}
         </div>
       )}
 
@@ -1006,6 +1146,12 @@ export default function Canvas({
             <>
               <ActionButton onClick={() => game?.bringToFront()} label="To front" icon={BringToFront} />
               <ActionButton onClick={() => game?.sendToBack()} label="To back" icon={SendToBack} />
+              {grouping.canGroup && (
+                <ActionButton onClick={() => game?.groupSelected()} label="Group" title="Group (Ctrl+G): select and move as one" icon={Group} />
+              )}
+              {grouping.canUngroup && (
+                <ActionButton onClick={() => game?.ungroupSelected()} label="Ungroup" title="Ungroup (Ctrl+Shift+G)" icon={Ungroup} />
+              )}
               <Divider />
             </>
           )}
@@ -1047,9 +1193,18 @@ export default function Canvas({
           <ActionButton
             onClick={exportImage}
             label="Export"
-            title="Download as PNG: the selection, or everything (Ctrl+Shift+E)"
+            title="Download as PNG: the selection (a selected frame gives just its area), or everything (Ctrl+Shift+E)"
             icon={Download}
           />
+          {frameCount > 0 && (
+            <ActionButton
+              onClick={() => game?.startPresenting()}
+              label="Present"
+              title="Show each frame on its own, one at a time: from the selected frame, or the first"
+              icon={Presentation}
+              className="hidden md:flex"
+            />
+          )}
           <Divider />
           <span
             className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-white/60 md:px-3"
@@ -1060,6 +1215,15 @@ export default function Canvas({
           </span>
         </div>
       </div>
+
+      {presenting && (
+        <PresentBar
+          state={presenting}
+          onPrev={() => game?.presentStep(-1)}
+          onNext={() => game?.presentStep(1)}
+          onExit={() => game?.present(null)}
+        />
+      )}
 
       <JoinRequests
         roomId={roomId}

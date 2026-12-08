@@ -54,6 +54,7 @@ and are exposed as CSS variables.
 | `font-display` | Instrument Serif | Headlines and modal or card titles. Large sizes only (`text-3xl`+). Use `<em className="text-vermilion">` for one emphasized word. |
 | `font-sans` (default) | Inter | Body text and UI |
 | `font-mono` | JetBrains Mono | Share codes, keyboard shortcuts, eyebrows |
+| `font-hand` | Caveat 600 | Sticky-note text on the canvas, nothing else |
 
 Headline pattern: `font-display text-6xl leading-[0.95] tracking-tight`.
 
@@ -191,7 +192,7 @@ chrome floats on top.
 - **Top bar lanes (sm and up):** Rooms button on the left, tools in their
   own lane (`left-20 lg:left-36`, `right-6 xl:right-56`), people on the
   right (beside the tools from xl, below them before). The tools never run
-  under either; tool labels show only from 1720px, where the labelled bar
+  under either; tool labels show only from 1900px, where the labelled bar
   fits. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
 - **Hidden duplicates:** desktop and mobile toolbars are separate trees
   toggled with `sm:hidden` and `hidden sm:flex`.
@@ -257,13 +258,16 @@ Duplicating shapes together with a connector attaches the copy to the copies.
 ### Action bar
 
 Bottom right on desktop, bottom centre on phones. Left to right: To front /
-To back (with a selection), Undo, Redo, Grid, zoom (−, level, +), Fit,
-Re-center, Export, Live.
+To back, Group / Ungroup (with a selection), Undo, Redo, Grid, zoom (−,
+level, +), Fit, Re-center, Export, Present (when the room has frames), Live.
 
-- It must fit a 360px phone without scrolling. Below `md` the labels hide,
-  spacing tightens, and Grid and Re-center are left out (Fit and the 100%
-  reset cover Re-center). With a selection it scrolls sideways rather than
-  run off-screen. Check the width before adding a button.
+- It must fit a 360px phone without scrolling. Below `md`, spacing tightens
+  and Grid, Re-center and Present are left out (Fit and the 100% reset cover
+  Re-center). Labels show from 1440px only, where the widest bar fits with
+  them; below that the buttons are icons with tooltips. On a phone, a
+  selection makes the bar scroll sideways rather than run off-screen.
+  `layout.spec.ts` checks the widest bar. Check the width before adding a
+  button.
 - Keep the zoom buttons on small screens too: not everyone knows to pinch,
   and Fit has no gesture.
 
@@ -398,6 +402,48 @@ use a quarter of the short side, at most 32.
   the selection, even over the hollow middle of an outline. Shift+click still
   adds to or removes from the selection.
 
+### Sticky notes
+
+One click with the Sticky tool (`N`) places a 200px square note centred on
+the pointer, with its text editor already open.
+
+Notes look like paper, so they never pass for a filled rectangle: a strip of
+frosted tape across the top edge (turned a few degrees, steady per note), the
+bottom-right corner folded up, a soft drop shadow, and light from above. The
+text is handwritten in Caveat (`--font-hand`, `font-hand`), in a dark ink
+(`STICKY_INK`) whatever the note colour. It starts at 28px and shrinks to fit.
+Caveat is for sticky notes only. Everything else on the canvas stays in Inter.
+Zoomed out, a note draws flat (no tape, fold or shading). Its box is still
+the plain square, for hit-testing, selection and label layout.
+While the tool is active, the left panel shows only the note colours. The
+default is yellow, and the choice is remembered per browser
+(`mspaint:note-color`).
+
+### Groups
+
+`Ctrl/⌘+G` groups the selection and `Ctrl/⌘+Shift+G` ungroups it. The
+action bar shows Group and Ungroup when they apply. Clicking or marquee-
+touching any member selects the whole group. Grouping and ungrouping can be
+undone.
+
+### Frames
+
+The Frame tool (`F`) draws a named area: a faint panel with a thin light
+border and its name above the top-left corner, in small grey text cut to the
+frame's width. New frames are named "Frame 1", "Frame 2" and so on.
+Double-click the name to rename. Clicking the name selects the frame, and
+dragging a frame carries every shape lying wholly inside it. Frames have one
+look, so the style panel hides for the Frame tool.
+
+- **Export** with only frames selected gives exactly their area.
+- **Present** shows the frames one at a time, sorted by name (numbers
+  counted: "Frame 2" before "Frame 10"). It starts at the selected frame, or
+  the first one. Only the frame's contents are drawn, fitted to the screen,
+  and all the chrome hides except a pill at the bottom: ‹ name · i / n ›
+  and Exit. Arrows, Space, `Enter` and `PageDown` step forward; `←`, `↑`,
+  `PageUp` and `Backspace` step back; `Esc` exits. Nothing can be edited
+  while presenting. The laser still works.
+
 ### Laser pointer
 
 Hold and drag to point. The trail is a soft red glow (`LASER_RGB`
@@ -432,12 +478,15 @@ active tool.
 | `H` `V` `T` `L` `A` `P` `M` | Hand, Select, Text, Line, Arrow, Pencil, Highlighter (marker) |
 | `K` | Laser pointer |
 | `R` `U` `O` `D` `G` | Rectangle, Rounded rectangle, Ellipse, Diamond, Triangle |
+| `N` `F` | Sticky note, Frame |
 | `E` | Eraser |
 | `Q` | Lock the tool (keep it active after each shape) |
 | `Ctrl/⌘+Z` | Undo |
 | `Ctrl/⌘+Shift+Z`, `Ctrl/⌘+Y` | Redo |
 | `Ctrl/⌘+A` | Select all |
 | `Ctrl/⌘+D` | Duplicate |
+| `Ctrl/⌘+C` / `Ctrl/⌘+X` / `Ctrl/⌘+V` | Copy / cut / paste shapes: across rooms and tabs; other text pastes as text |
+| `Ctrl/⌘+G` / `Ctrl/⌘+Shift+G` | Group / ungroup the selection |
 | `Ctrl/⌘+]` / `Ctrl/⌘+[` | Bring selection to front / send to back |
 | `Ctrl/⌘+'` | Toggle snap to grid |
 | `+` / `-` | Zoom in / out (100% → 125% → 150% → 200% …; `Ctrl` is left to the browser's page zoom) |
@@ -450,7 +499,9 @@ active tool.
 | `Enter` (one text selected) / double-click text | Edit the text |
 | `Enter` (one shape selected) / double-click a shape / Text tool click inside it | Edit the shape's label |
 | Double-click empty canvas (Select tool) | New text |
-| `Ctrl/⌘+Shift+E` | Export PNG: the selection, or everything |
+| `Ctrl/⌘+Shift+E` | Export PNG: the selection (selected frames: just their area), or everything |
+| Double-click a frame's name | Rename the frame |
+| While presenting: `→` `Space` `Enter` / `←` `Backspace` / `Esc` | Next frame / previous frame / stop |
 | `Ctrl/⌘+Enter` while typing | Finish text (`Enter` alone is a new line) |
 
 Shortcuts are ignored while typing in an input or text box. New shortcuts must

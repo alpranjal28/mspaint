@@ -6,7 +6,13 @@ import { authedRequest } from "../src/lib/auth";
  * rather than a new `type` so moving, resizing and syncing are shared, and an
  * older client still draws something sensible (a plain rectangle).
  */
-export type RectKind = "rounded" | "diamond" | "triangle";
+/**
+ * "frame": a named area (the label is its name) to export or present on its
+ * own. Drawn under everything, with the name above its top-left corner.
+ * "sticky": a sticky note. An opaque square in `fillColor` with dark text (the
+ * label); its fill style and line colour don't apply.
+ */
+export type RectKind = "rounded" | "diamond" | "triangle" | "sticky" | "frame";
 interface RectProps {
   type: "rect";
   x: number;
@@ -83,6 +89,11 @@ export interface Payload {
    * order. New shapes get one above the current top.
    */
   z?: number;
+  /**
+   * Shapes sharing a group id select and move as one (Ctrl+G). Missing: not
+   * grouped. Old clients ignore it, and keep it when they save the shape.
+   */
+  group?: string;
   timestamp: number;
 }
 
@@ -154,7 +165,21 @@ export interface OrderAction {
   before: number;
   after: number;
 }
+/** Group or ungroup: a shape's group id before and after (undefined: none). */
+export interface RegroupAction {
+  type: "regroup";
+  payload: Payload;
+  before?: string;
+  after?: string;
+}
+/** Several actions that undo and redo as one step (a multi-shape move, a paste). */
+export interface BatchAction {
+  type: "batch";
+  actions: Action[];
+}
 export type Action =
+  | RegroupAction
+  | BatchAction
   | DrawAction
   | EraseAction
   | MoveAction

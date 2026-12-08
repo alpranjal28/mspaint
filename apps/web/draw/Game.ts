@@ -222,6 +222,7 @@ interface LaserPoint {
 
 // --- Connectors ---
 type LineShape = Extract<Shapes, { type: "line" }>;
+type RectShape = Extract<Shapes, { type: "rect" }>;
 const CONNECTOR_GAP = 6; // space between an attached end and the outline
 const BIND_REACH = 8; // screen px outside a shape that still attaches
 
@@ -267,6 +268,63 @@ type Extent = { minX: number; minY: number; maxX: number; maxY: number };
 /** What a cached pencil/text extent depends on: the objects, and points or text that move in place. */
 type Fingerprint = { shape: unknown; pts: unknown; n: number; a: number; b: number; c: number; d: number; e: number; f: number; text: string };
 
+// Sticky notes: placed with one click, this size, centred on the click.
+const STICKY_SIZE = 200;
+/** Note text: dark on every note colour. */
+const STICKY_INK = "#1E1E24";
+export const STICKY_DEFAULT_COLOR = "#FFD43B";
+const isSticky = (s: Shapes) => s.type === "rect" && s.kind === "sticky";
+/** Handwriting reads smaller than Inter at one size: notes start bigger. */
+const STICKY_LABEL_SIZE = 28;
+const STICKY_FONT_WEIGHT = 600;
+/** A small turn for a note's tape, steady per note: -4° to 4°. */
+function tapeAngle(id: string) {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return (((Math.abs(h) % 81) - 40) / 10) * (Math.PI / 180);
+}
+const newGroupId = () => `g${Math.random().toString(36).slice(2, 12)}`;
+
+// Frames: named areas. The name sits above the top-left corner, in world units.
+const isFrame = (s: Shapes) => s.type === "rect" && s.kind === "frame";
+const FRAME_NAME_SIZE = 14;
+const FRAME_TAG_H = 20; // the name's clickable strip
+const FRAME_TAG_GAP = 4;
+/** Screen px kept around a frame while presenting it. */
+const PRESENT_MARGIN = 24;
+/** "Frame 2" before "Frame 10": the order frames are presented in. */
+const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+const frameName = (p: Payload) => ((p.shape as RectShape).label ?? "").trim() || "Frame";
+
+// Copy and paste: shapes go on the clipboard as tagged JSON text, so they
+// paste into any room, in any tab (and are plain text everywhere else).
+const CLIPBOARD_TYPE = "draw.app/shapes";
+/** A paste is someone else's text: at most this many shapes, and this much text. */
+const PASTE_MAX_SHAPES = 2000;
+const PASTE_MAX_TEXT = 10_000;
+
+/** Shapes from clipboard text, or null if it isn't ours. Checked: it may come from anywhere. */
+function readClipboardShapes(text: string): Payload[] | null {
+  if (!text.startsWith("{") || !text.includes(CLIPBOARD_TYPE)) return null;
+  let data: any;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    return null;
+  }
+  if (data?.type !== CLIPBOARD_TYPE || !Array.isArray(data.shapes)) return null;
+  const ok = (p: any) =>
+    p && typeof p === "object" && typeof p.id === "string" && p.shape && typeof p.shape === "object" &&
+    ["rect", "ellipse", "line", "pencil", "text"].includes(p.shape.type);
+  const shapes = data.shapes.filter(ok).slice(0, PASTE_MAX_SHAPES);
+  return shapes.length ? shapes : null;
+}
+
+const isTypingIn = (t: EventTarget | null) => {
+  const el = t as HTMLElement | null;
+  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+};
+
 /** After a rejoin, how long to wait for re-sent writes before reloading the board anyway. */
 const REJOIN_SETTLE_MS = 4_000;
 const CURSOR_COLORS = [
@@ -303,6 +361,15 @@ export class Game {
   private boundsCache = new WeakMap<Payload, { key: Fingerprint; box: Extent | null }>();
   /** Screen-pixel size in world units while rendering the view; 0 draws every point (export). */
   private lodStep = 0;
+  /** Where the pointer is over the canvas (world units), for pasting; null when it's off it. */
+  private pointer: Point | null = null;
+  /** The frame being presented, if any: only it shows, filling the screen. */
+  private presenting: string | null = null;
+  private lastFramesKey = "";
+  /** Shapes inside a frame being dragged: they move along, then leave the selection. */
+  private carried: Payload[] = [];
+  /** Colour of the next sticky note. */
+  private noteColor = STICKY_DEFAULT_COLOR;
   private tempShapes: Payload[] = [];
   private roomId: number;
   selectedTool: Tools;
@@ -310,6 +377,8 @@ export class Game {
   private canvasDrag = { active: false, startX: 0, startY: 0 };
   private editor: TextEditor | null = null;
   private fontFamily = "sans-serif";
+  /** Sticky notes' handwriting (the page's --font-hand). */
+  private handFamily = "cursive";
   private originalShapes = new Map<string, Payload>();
 
   // State
@@ -402,9 +471,17 @@ export class Game {
     this.resizeObserver.observe(canvas);
     // Canvas text uses the app's sans font, so the editing textarea and the
     // drawn text match exactly.
-    const family = getComputedStyle(canvas).fontFamily;
-    if (family) this.fontFamily = family;
+    const style = getComputedStyle(canvas);
+    if (style.fontFamily) this.fontFamily = style.fontFamily;
+    const hand = style.getPropertyValue("--font-hand").trim();
+    if (hand) this.handFamily = `${hand}, cursive`;
     document.fonts?.ready.then(() => this.render());
+    // A web font loads only once something uses it, and the canvas can't wait:
+    // draw notes in the fallback until it's here, then again.
+    document.fonts?.load(`${STICKY_FONT_WEIGHT} ${STICKY_LABEL_SIZE}px ${this.handFamily}`).then(
+      () => !this.disposed && this.render(),
+      () => {}
+    );
     this.init();
     this.initSocket();
     this.initEvents();
@@ -657,6 +734,9 @@ export class Game {
           if (message.fillColor !== undefined)
             existing.fillColor = message.fillColor;
           if (message.z !== undefined) existing.z = message.z;
+          // Every move carries the whole shape, so no group means ungrouped.
+          if (message.group) existing.group = message.group;
+          else delete existing.group;
         }
         break;
       case "un-erase": {
@@ -688,6 +768,9 @@ export class Game {
     this.canvas.addEventListener("mouseleave", this.onMouseLeave);
     this.canvas.addEventListener("dblclick", this.onDoubleClick);
     document.addEventListener("keydown", this.onKeyDown);
+    document.addEventListener("copy", this.onCopy);
+    document.addEventListener("cut", this.onCut);
+    document.addEventListener("paste", this.onPaste);
     this.cursorPurge = window.setInterval(() => {
       const cutoff = Date.now() - CURSOR_STALE_MS;
       let removed = false;
@@ -718,10 +801,280 @@ export class Game {
     const { width, height } = entry.contentRect;
     this.canvas.width = width;
     this.canvas.height = height;
+    const shown = this.presenting && this.tempShapes.find((s) => s.id === this.presenting);
+    if (shown) this.showFrame(shown);
     this.render();
   };
 
   // --- Tool Management ---
+  public setNoteColor(color: string): void {
+    this.noteColor = color;
+  }
+
+  /** A note centred on `at`, with the text editor open on it. */
+  private placeSticky(at: Point) {
+    const payload: Payload = {
+      function: "draw",
+      id: `${Math.random() * 11}`,
+      shape: {
+        type: "rect",
+        kind: "sticky",
+        x: at.x - STICKY_SIZE / 2,
+        y: at.y - STICKY_SIZE / 2,
+        width: STICKY_SIZE,
+        height: STICKY_SIZE,
+      },
+      color: this.style.color,
+      strokeWidth: this.style.strokeWidth,
+      fill: "solid",
+      fillColor: this.noteColor,
+      z: this.nextZ(),
+      timestamp: Date.now(),
+    };
+    this.tempShapes.push(payload);
+    this.sendShape(payload);
+    this.addToHistory({ type: "draw", payload });
+    this.openLabelEditor(payload);
+  }
+
+  /** A frame: a faint area with a thin border, and its name above the corner. */
+  private drawFrame(payload: Payload, opts: { fill?: boolean; color?: string }) {
+    const { x, y, w, h } = normRect(payload.shape as RectShape);
+    const ctx = this.ctx;
+    if (opts.fill === false) {
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.stroke();
+      return;
+    }
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = opts.color ?? "rgba(255, 255, 255, 0.35)";
+    ctx.lineWidth = 1.5 / this.current.scale;
+    ctx.strokeRect(x, y, w, h);
+    if (payload.id !== this.editor?.labelOf && !(this.lodStep && FRAME_NAME_SIZE * this.current.scale < LEGIBLE_TEXT_PX)) {
+      ctx.font = this.textFont(FRAME_NAME_SIZE);
+      ctx.fillStyle = opts.color ?? "rgba(255, 255, 255, 0.65)";
+      ctx.textBaseline = "bottom";
+      ctx.textAlign = "left";
+      let name = frameName(payload);
+      // Cut to the frame's width.
+      if (ctx.measureText(name).width > w) {
+        while (name.length > 1 && ctx.measureText(name + "…").width > w) name = name.slice(0, -1);
+        name += "…";
+      }
+      ctx.fillText(name, x, y - FRAME_TAG_GAP);
+    }
+    ctx.restore();
+  }
+
+  /** The frame whose name is at `p`, if any (names sit outside their frames). */
+  private frameNameAt(p: Point): Payload | undefined {
+    for (let i = this.tempShapes.length - 1; i >= 0; i--) {
+      const s = this.tempShapes[i]!;
+      if (!isFrame(s.shape)) continue;
+      const { x, y, w } = normRect(s.shape as RectShape);
+      if (p.x >= x && p.x <= x + w && p.y >= y - FRAME_TAG_H - FRAME_TAG_GAP && p.y <= y) return s;
+    }
+    return undefined;
+  }
+
+  /** Shapes lying wholly inside a frame. */
+  private frameContents(frame: Payload): Payload[] {
+    const f = normRect(frame.shape as RectShape);
+    return this.tempShapes.filter((s) => {
+      if (s === frame || isFrame(s.shape)) return false;
+      const b = this.getShapeBoundingBox(s);
+      return !!b && b.minX >= f.x && b.maxX <= f.x + f.w && b.minY >= f.y && b.maxY <= f.y + f.h;
+    });
+  }
+
+  /** Dragging frames: what's inside them comes along (and leaves the selection after). */
+  private carryFrameContents() {
+    const selected = new Set(this.selection.selectedShapes);
+    const frames = this.selection.selectedShapes.filter((s) => isFrame(s.shape));
+    if (!frames.length) return;
+    const carried = new Set<Payload>();
+    for (const f of frames) for (const s of this.frameContents(f)) if (!selected.has(s)) carried.add(s);
+    this.carried = [...carried];
+    this.selection.selectedShapes = [...this.selection.selectedShapes, ...this.carried];
+  }
+
+  // --- Presenting frames ---
+
+  /** Frames in presenting order: by name, numbers counted ("Frame 2" before "Frame 10"). */
+  private framesInOrder(): Payload[] {
+    return this.tempShapes.filter((s) => isFrame(s.shape)).sort((a, b) => byName.compare(frameName(a), frameName(b)));
+  }
+
+  /** Starts presenting at `frameId` (or the first frame); null stops. */
+  public present(frameId: string | null): void {
+    if (this.editor) this.commitTextEditor();
+    const frames = this.framesInOrder();
+    const frame = frameId === null ? undefined : (frames.find((f) => f.id === frameId) ?? frames[0]);
+    this.presenting = frame?.id ?? null;
+    if (frame) {
+      this.stopFollowing();
+      this.selection.selectedShapes = [];
+      this.selection.selectedShape = undefined;
+      this.showFrame(frame);
+    }
+    this.emitPresent();
+    this.render();
+  }
+
+  /** Starts presenting: from the selected frame if there is one, else the first. */
+  public startPresenting(): void {
+    const picked = this.selection.selectedShapes.find((s) => isFrame(s.shape));
+    const first = picked ?? this.framesInOrder()[0];
+    if (first) this.present(first.id);
+  }
+
+  /** Next (+1) or previous (-1) frame while presenting. */
+  public presentStep(dir: 1 | -1): void {
+    if (!this.presenting) return;
+    const frames = this.framesInOrder();
+    const i = frames.findIndex((f) => f.id === this.presenting);
+    const next = frames[i + dir];
+    if (next) this.present(next.id);
+  }
+
+  private showFrame(frame: Payload) {
+    const { x, y, w, h } = normRect(frame.shape as RectShape);
+    const scale = Math.min(
+      Math.max(Math.min((this.canvas.width - 2 * PRESENT_MARGIN) / Math.max(w, 1), (this.canvas.height - 2 * PRESENT_MARGIN) / Math.max(h, 1)), MIN_SCALE),
+      MAX_SCALE
+    );
+    this.target.scale = scale;
+    this.target.x = this.canvas.width / 2 - (x + w / 2) * scale;
+    this.target.y = this.canvas.height / 2 - (y + h / 2) * scale;
+    this.animate();
+  }
+
+  private emitPresent() {
+    const frames = this.framesInOrder();
+    const i = frames.findIndex((f) => f.id === this.presenting);
+    this.onRoomEvent?.({
+      type: "present",
+      frameId: this.presenting,
+      index: i,
+      total: frames.length,
+      name: i >= 0 ? frameName(frames[i]!) : "",
+    });
+  }
+
+  /** Tells the UI which frames exist (for Present), when that changes. */
+  private emitFrames() {
+    const frames = this.framesInOrder();
+    const key = frames.map((f) => `${f.id}:${frameName(f)}`).join("|");
+    if (key === this.lastFramesKey) return;
+    this.lastFramesKey = key;
+    this.onRoomEvent?.({ type: "frames", frames: frames.map((f) => ({ id: f.id, name: frameName(f) })) });
+    if (this.presenting) {
+      // The frame went away (erased, by anyone): show the next one, or stop.
+      if (!frames.some((f) => f.id === this.presenting)) this.present(frames[0]?.id ?? null);
+      else this.emitPresent();
+    }
+  }
+
+  /** A note: an opaque square with a soft shadow, and dark text. */
+  /**
+   * A note: paper in the note colour, a strip of tape across the top, the
+   * bottom-right corner folded up, and dark handwriting. Its box is still the
+   * plain rectangle (hit-testing, selection, label layout).
+   */
+  private drawSticky(payload: Payload, opts: { fill?: boolean; color?: string }) {
+    const { x, y, w, h } = normRect(payload.shape as RectShape);
+    const ctx = this.ctx;
+    if (opts.fill === false) {
+      // The selection halo: just the outline.
+      ctx.beginPath();
+      ctx.rect(x, y, w, h);
+      ctx.stroke();
+      return;
+    }
+    const fold = Math.min(Math.max(Math.min(w, h) * 0.12, 6), 28);
+    const paper = () => {
+      ctx.beginPath();
+      ctx.moveTo(x, y);
+      ctx.lineTo(x + w, y);
+      ctx.lineTo(x + w, y + h - fold);
+      ctx.lineTo(x + w - fold, y + h);
+      ctx.lineTo(x, y + h);
+      ctx.closePath();
+    };
+    const detail = !this.lodStep; // zoomed out, a flat note is enough
+    ctx.save();
+    if (detail) {
+      // Screen pixels (shadows ignore the zoom transform).
+      ctx.shadowColor = "rgba(0, 0, 0, 0.4)";
+      ctx.shadowBlur = 14;
+      ctx.shadowOffsetY = 5;
+    }
+    ctx.fillStyle = opts.color ?? payload.fillColor ?? STICKY_DEFAULT_COLOR;
+    paper();
+    ctx.fill();
+    ctx.restore();
+    if (detail) {
+      ctx.save();
+      // Light from above: a touch brighter at the top, deeper at the bottom.
+      const shade = ctx.createLinearGradient(0, y, 0, y + h);
+      shade.addColorStop(0, "rgba(255, 255, 255, 0.14)");
+      shade.addColorStop(0.5, "rgba(255, 255, 255, 0)");
+      shade.addColorStop(1, "rgba(0, 0, 0, 0.07)");
+      ctx.fillStyle = shade;
+      paper();
+      ctx.fill();
+      // The folded corner: the paper's underside, a shade darker, casting a
+      // little shadow on the note.
+      ctx.shadowColor = "rgba(0, 0, 0, 0.25)";
+      ctx.shadowBlur = 4;
+      ctx.shadowOffsetX = -1;
+      ctx.shadowOffsetY = -1;
+      ctx.beginPath();
+      ctx.moveTo(x + w, y + h - fold);
+      ctx.lineTo(x + w - fold, y + h - fold);
+      ctx.lineTo(x + w - fold, y + h);
+      ctx.closePath();
+      ctx.fillStyle = opts.color ?? payload.fillColor ?? STICKY_DEFAULT_COLOR;
+      ctx.fill();
+      ctx.shadowColor = "transparent";
+      ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
+      ctx.fill();
+      ctx.restore();
+      this.drawTape(x + w / 2, y, Math.min(w * 0.42, 96), Math.min(Math.max(h * 0.12, 12), 26), tapeAngle(payload.id));
+    }
+    if (payload.id !== this.editor?.labelOf) {
+      ctx.save();
+      ctx.strokeStyle = STICKY_INK; // drawLabel writes in the stroke colour
+      this.drawLabel(payload.shape, false);
+      ctx.restore();
+    }
+  }
+
+  /** A strip of frosted tape centred on (cx, cy), with torn short ends. */
+  private drawTape(cx: number, cy: number, w: number, h: number, angle: number) {
+    const ctx = this.ctx;
+    const teeth = 4;
+    const jag = Math.min(3, h / 6);
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(angle);
+    ctx.beginPath();
+    ctx.moveTo(-w / 2, -h / 2);
+    ctx.lineTo(w / 2, -h / 2);
+    for (let i = 1; i <= teeth; i++) ctx.lineTo(w / 2 + (i % 2 ? -jag : 0), -h / 2 + (h * i) / teeth);
+    ctx.lineTo(-w / 2, h / 2);
+    for (let i = 1; i <= teeth; i++) ctx.lineTo(-w / 2 + (i % 2 ? jag : 0), h / 2 - (h * i) / teeth);
+    ctx.closePath();
+    ctx.shadowColor = "rgba(0, 0, 0, 0.18)";
+    ctx.shadowBlur = 2;
+    ctx.fillStyle = "rgba(244, 240, 228, 0.62)";
+    ctx.fill();
+    ctx.restore();
+  }
+
   public setToolLock(locked: boolean): void {
     this.toolLocked = locked;
   }
@@ -735,7 +1088,7 @@ export class Game {
     if (this.toolLocked) return;
     const oneShot = [
       Tools.Rect, Tools.RoundRect, Tools.Ellipse, Tools.Diamond, Tools.Triangle,
-      Tools.Line, Tools.Arrow, Tools.Text,
+      Tools.Line, Tools.Arrow, Tools.Text, Tools.Sticky, Tools.Frame,
     ].includes(this.selectedTool);
     if (!oneShot) return;
     this.selectedTool = Tools.Interact;
@@ -823,7 +1176,29 @@ export class Game {
   }
 
   // --- History Management ---
+  /** Collects history while a multi-shape action runs, so it undoes as one step. */
+  private batchDepth = 0;
+  private batched: Action[] = [];
+
+  private batch<T>(fn: () => T): T {
+    this.batchDepth++;
+    try {
+      return fn();
+    } finally {
+      if (--this.batchDepth === 0) {
+        const actions = this.batched;
+        this.batched = [];
+        if (actions.length === 1) this.addToHistory(actions[0]!);
+        else if (actions.length) this.addToHistory({ type: "batch", actions });
+      }
+    }
+  }
+
   private addToHistory(action: Action): void {
+    if (this.batchDepth) {
+      this.batched.push(action);
+      return;
+    }
     this.history.push(action);
     this.redoStack = [];
     if (this.history.length > this.maxHistorySize) {
@@ -851,6 +1226,16 @@ export class Game {
 
   private applyHistoryAction(action: Action, isUndo: boolean) {
     switch (action.type) {
+      case "batch": {
+        const steps = isUndo ? [...action.actions].reverse() : action.actions;
+        steps.forEach((a) => this.applyHistoryAction(a, isUndo));
+        break;
+      }
+      case "regroup": {
+        const target = this.tempShapes.find((s) => s.id === action.payload.id);
+        if (target) this.setGroup(target, isUndo ? action.before : action.after);
+        break;
+      }
       case "draw":
         if (isUndo) {
           this.tempShapes = this.tempShapes.filter(
@@ -948,12 +1333,14 @@ export class Game {
     const start = toFront
       ? Math.max(0, ...zs) + 1
       : Math.min(0, ...zs) - inOrder.length;
-    inOrder.forEach((shape, i) => {
-      const before = this.zOf(shape);
-      const after = start + i;
-      this.setZ(shape, after);
-      this.addToHistory({ type: "order", payload: shape, before, after });
-    });
+    this.batch(() =>
+      inOrder.forEach((shape, i) => {
+        const before = this.zOf(shape);
+        const after = start + i;
+        this.setZ(shape, after);
+        this.addToHistory({ type: "order", payload: shape, before, after });
+      })
+    );
     this.render();
   }
 
@@ -1000,6 +1387,11 @@ export class Game {
   public setStyle(style: Partial<ShapeStyle>): void {
     if (this.readOnly) return;
     this.style = { ...this.style, ...style };
+    this.batch(() => this.restyleSelection(style));
+    this.render();
+  }
+
+  private restyleSelection(style: Partial<ShapeStyle>) {
     for (const shape of this.selection.selectedShapes) {
       const oldStyle = this.styleOf(shape);
       const patch = { ...style };
@@ -1022,10 +1414,173 @@ export class Game {
       this.applyStyleTo(shape, newStyle);
       this.addToHistory({ type: "style", payload: shape, oldStyle, newStyle });
     }
-    this.render();
   }
 
   // --- Selection commands (keyboard shortcuts) ---
+  // --- Copy and paste ---
+
+  /** Ctrl+C: the selection, as text any draw.app tab can paste. Viewers may copy too. */
+  private onCopy = (e: ClipboardEvent) => {
+    if (isTypingIn(e.target) || this.editor) return;
+    const selected = this.selection.selectedShapes;
+    if (!selected.length || !e.clipboardData) return;
+    e.preventDefault();
+    e.clipboardData.setData("text/plain", JSON.stringify({ type: CLIPBOARD_TYPE, version: 1, shapes: selected }));
+  };
+
+  private onCut = (e: ClipboardEvent) => {
+    if (this.readOnly) return;
+    this.onCopy(e);
+    if (e.defaultPrevented) this.deleteSelected();
+  };
+
+  /** Ctrl+V: our shapes paste as shapes; any other text becomes a text shape. */
+  private onPaste = (e: ClipboardEvent) => {
+    if (this.readOnly || isTypingIn(e.target) || this.editor) return;
+    const text = e.clipboardData?.getData("text/plain");
+    if (!text) return;
+    e.preventDefault();
+    const shapes = readClipboardShapes(text);
+    if (shapes) this.pasteShapes(shapes);
+    else if (text.trim()) this.pasteText(text.trim().slice(0, PASTE_MAX_TEXT));
+  };
+
+  /** Where pasted things go: under the pointer, or the middle of the view. */
+  private pasteTarget(): Point {
+    if (this.pointer) return this.pointer;
+    const s = this.current.scale;
+    return { x: (this.canvas.width / 2 - this.current.x) / s, y: (this.canvas.height / 2 - this.current.y) / s };
+  }
+
+  /**
+   * Adds copies of `shapes`, centred on the paste target and on top of
+   * everything, as one undo step. New ids throughout: connectors and groups
+   * link up among the copies, and drop links to anything that wasn't copied.
+   */
+  private pasteShapes(shapes: Payload[]) {
+    const ids = new Map(shapes.map((s) => [s.id, `${Math.random() * 11}`]));
+    const groups = new Map<string, string>();
+    const copies: Payload[] = shapes.map((original) => {
+      const copy: Payload = JSON.parse(JSON.stringify(original));
+      copy.id = ids.get(original.id)!;
+      if (copy.shape.type === "line") {
+        const line = copy.shape;
+        line.startBind = line.startBind ? ids.get(line.startBind) : undefined;
+        line.endBind = line.endBind ? ids.get(line.endBind) : undefined;
+        if (!line.startBind) delete line.startBind;
+        if (!line.endBind) delete line.endBind;
+      }
+      if (typeof copy.group === "string") {
+        if (!groups.has(copy.group)) groups.set(copy.group, newGroupId());
+        copy.group = groups.get(copy.group);
+      } else delete copy.group;
+      return copy;
+    });
+    const b = this.contentBounds(copies);
+    const to = this.pasteTarget();
+    const dx = b ? to.x - (b.minX + b.maxX) / 2 : 0;
+    const dy = b ? to.y - (b.minY + b.maxY) / 2 : 0;
+    // On top, keeping their order among themselves.
+    copies.sort((a, c) => this.zOf(a) - this.zOf(c));
+    const top = this.nextZ();
+    this.batch(() =>
+      copies.forEach((copy, i) => {
+        const pos = this.getShapePosition(copy);
+        this.updateShapePosition(copy, { x: pos.x + dx, y: pos.y + dy });
+        copy.function = "draw"; // after moving it, which marks it a move
+        copy.z = top + i;
+        copy.timestamp = Date.now();
+        this.tempShapes.push(copy);
+        this.sendShapeMessage(copy);
+        this.addToHistory({ type: "draw", payload: copy });
+      })
+    );
+    this.selectPasted(copies);
+  }
+
+  /** Text from elsewhere: a text shape at the paste target. */
+  private pasteText(text: string) {
+    const to = this.pasteTarget();
+    const payload: Payload = {
+      function: "draw",
+      id: `${Math.random() * 11}`,
+      shape: { type: "text", x: to.x, y: to.y, text, fontSize: TEXT_DEFAULT_SIZE / this.current.scale },
+      color: this.style.color,
+      strokeWidth: this.style.strokeWidth,
+      z: this.nextZ(),
+      timestamp: Date.now(),
+    };
+    this.tempShapes.push(payload);
+    this.sendShapeMessage(payload);
+    this.addToHistory({ type: "draw", payload });
+    this.selectPasted([payload]);
+  }
+
+  /** Pasted things end up selected, with the Select tool, ready to move. */
+  private selectPasted(shapes: Payload[]) {
+    if (this.selectedTool !== Tools.Interact) {
+      this.setTool(Tools.Interact);
+      this.onRoomEvent?.({ type: "tool", tool: Tools.Interact });
+    }
+    this.selection.selectedShapes = shapes;
+    this.selection.selectedShape = shapes[0];
+    this.render();
+  }
+
+  // --- Groups ---
+
+  /** The shape and everything grouped with it. */
+  private withGroup(shape: Payload): Payload[] {
+    return shape.group ? this.tempShapes.filter((s) => s.group === shape.group) : [shape];
+  }
+
+  /** The shapes plus every member of any group among them. */
+  private expandGroups(shapes: Payload[]): Payload[] {
+    const groups = new Set(shapes.map((s) => s.group).filter(Boolean));
+    if (!groups.size) return shapes;
+    const picked = new Set(shapes);
+    return this.tempShapes.filter((s) => picked.has(s) || (s.group !== undefined && groups.has(s.group)));
+  }
+
+  private setGroup(payload: Payload, group: string | undefined) {
+    if (group) payload.group = group;
+    else delete payload.group;
+    payload.function = "move"; // persists in place
+    payload.timestamp = Date.now();
+    this.sendShapeMessage(payload);
+  }
+
+  /** Ctrl+G: the selection becomes one group (groups inside it merge). */
+  public groupSelected(): void {
+    if (this.readOnly) return;
+    const selected = this.selection.selectedShapes;
+    if (selected.length < 2) return;
+    const group = newGroupId();
+    this.batch(() =>
+      selected.forEach((s) => {
+        const before = s.group;
+        this.setGroup(s, group);
+        this.addToHistory({ type: "regroup", payload: s, before, after: group });
+      })
+    );
+    this.render();
+  }
+
+  /** Ctrl+Shift+G: the selected shapes stop being grouped. */
+  public ungroupSelected(): void {
+    if (this.readOnly) return;
+    const grouped = this.selection.selectedShapes.filter((s) => s.group);
+    if (!grouped.length) return;
+    this.batch(() =>
+      grouped.forEach((s) => {
+        const before = s.group;
+        this.setGroup(s, undefined);
+        this.addToHistory({ type: "regroup", payload: s, before, after: undefined });
+      })
+    );
+    this.render();
+  }
+
   public clearSelection(): void {
     this.selection.selectedShape = undefined;
     this.selection.selectedShapes = [];
@@ -1037,7 +1592,7 @@ export class Game {
     const selected = [...this.selection.selectedShapes];
     if (!selected.length) return;
     this.clearSelection();
-    selected.forEach((shape) => this.eraseShape(shape));
+    this.batch(() => selected.forEach((shape) => this.eraseShape(shape)));
   }
 
   public selectAll(): void {
@@ -1054,7 +1609,9 @@ export class Game {
     if (!selected.length) return;
     const offset = 20 / this.current.scale;
     const newIds = new Map(selected.map((s) => [s.id, `${Math.random() * 11}`]));
-    const copies = selected.map((original) => {
+    // Copies of a group are a group of their own.
+    const newGroups = new Map<string, string>();
+    const copies = this.batch(() => selected.map((original) => {
       const copy: Payload = JSON.parse(JSON.stringify(original));
       copy.id = newIds.get(original.id)!;
       // Copied connectors attach to the copies of their shapes, or to nothing.
@@ -1065,6 +1622,10 @@ export class Game {
         if (!line.startBind) delete line.startBind;
         if (!line.endBind) delete line.endBind;
       }
+      if (copy.group) {
+        if (!newGroups.has(copy.group)) newGroups.set(copy.group, newGroupId());
+        copy.group = newGroups.get(copy.group);
+      }
       const pos = this.getShapePosition(copy);
       this.updateShapePosition(copy, { x: pos.x + offset, y: pos.y + offset });
       copy.function = "draw";
@@ -1074,7 +1635,7 @@ export class Game {
       this.sendShapeMessage(copy);
       this.addToHistory({ type: "draw", payload: copy });
       return copy;
-    });
+    }));
     this.selection.selectedShapes = copies;
     this.selection.selectedShape = copies[0];
     this.render();
@@ -1143,7 +1704,7 @@ export class Game {
     const pad = BIND_REACH / this.current.scale;
     for (let i = this.tempShapes.length - 1; i >= 0; i--) {
       const s = this.tempShapes[i]!;
-      if (s.id !== except && this.containsPoint(s, p, pad)) return s;
+      if (s.id !== except && !isFrame(s.shape) && this.containsPoint(s, p, pad)) return s;
     }
     return undefined;
   }
@@ -1547,6 +2108,7 @@ export class Game {
     // View-only: look around and point, nothing else.
     if (this.readOnly && this.selectedTool !== Tools.Hand && this.selectedTool !== Tools.Laser) return;
     const pos = this.getMousePos(e);
+    if (this.presenting && this.selectedTool !== Tools.Laser) return;
 
     // A click anywhere while typing just finishes the text.
     if (this.editor) {
@@ -1577,6 +2139,10 @@ export class Game {
         this.eraseAlong(pos, pos);
         this.startInteracting();
         this.render();
+        break;
+
+      case Tools.Sticky:
+        this.placeSticky(this.snapPoint(pos, e));
         break;
 
       case Tools.Text: {
@@ -1675,6 +2241,8 @@ export class Game {
             dragOffsetY = pos.y - selectedShape.shape.points[0]!.y;
           }
 
+          // A dragged frame carries what's inside it.
+          this.carryFrameContents();
           // Store original positions before dragging
           this.originalPositions.clear();
           this.selection.selectedShapes.forEach((shape) => {
@@ -1729,21 +2297,26 @@ export class Game {
             }
 
             // Add to selection if shift is pressed, otherwise make it the only selection
+            // A group comes along whole.
+            const members = this.withGroup(selectedShape);
             if (isShiftPressed) {
               // Toggle selection with shift
               const existingIndex = this.selection.selectedShapes.findIndex(
                 (s) => s.id === selectedShape.id
               );
               if (existingIndex >= 0) {
-                this.selection.selectedShapes.splice(existingIndex, 1);
+                const out = new Set(members);
+                this.selection.selectedShapes = this.selection.selectedShapes.filter((s) => !out.has(s));
               } else {
-                this.selection.selectedShapes.push(selectedShape);
+                this.selection.selectedShapes.push(...members);
               }
             } else {
-              this.selection.selectedShapes = [selectedShape];
+              this.selection.selectedShapes = members;
             }
 
-            // Store original positions before dragging
+            // A dragged frame carries what's inside it.
+          this.carryFrameContents();
+          // Store original positions before dragging
             this.originalPositions.clear();
             this.selection.selectedShapes.forEach((shape) => {
               this.originalPositions.set(
@@ -1808,6 +2381,7 @@ export class Game {
     window.mouseY = e.clientY;
 
     const pos = this.getMousePos(e);
+    this.pointer = pos;
     this.queueCursor(pos);
     if (this.laserActive) {
       this.laserPoint(pos);
@@ -1916,13 +2490,15 @@ export class Game {
 
       case Tools.Eraser:
         if (this.eraserState.active) {
-          // Erase all shapes that were marked for deletion
-          this.eraserState.shapesToErase.forEach((shapeId) => {
-            const shape = this.tempShapes.find((s) => s.id === shapeId);
-            if (shape) {
-              this.eraseShape(shape);
-            }
-          });
+          // Erase all shapes that were marked for deletion: one undo step.
+          this.batch(() =>
+            this.eraserState.shapesToErase.forEach((shapeId) => {
+              const shape = this.tempShapes.find((s) => s.id === shapeId);
+              if (shape) {
+                this.eraseShape(shape);
+              }
+            })
+          );
           this.eraserState.active = false;
           this.eraserState.shapesToErase.clear();
           this.onStopInteracting();
@@ -1955,7 +2531,7 @@ export class Game {
           });
 
           if (selectedShapes.length > 0) {
-            this.selection.selectedShapes = selectedShapes;
+            this.selection.selectedShapes = this.expandGroups(selectedShapes);
             this.selection.selectedShape = selectedShapes[0];
           }
 
@@ -1964,7 +2540,7 @@ export class Game {
         } else if (this.selection.isResizing) {
           this.onStopInteracting();
           // Snapshot the whole shape: a resize changes size, not just position.
-          this.selection.selectedShapes.forEach((shape) => {
+          this.batch(() => this.selection.selectedShapes.forEach((shape) => {
             const original = this.originalShapes.get(shape.id);
             if (!original) return;
             const after = JSON.stringify(shape.shape);
@@ -1975,12 +2551,12 @@ export class Game {
               before: original.shape,
               after: JSON.parse(after),
             });
-          });
+          }));
           this.originalShapes.clear();
         } else if (this.selection.isDragging) {
           this.onStopInteracting();
-          // Handle history for all selected shapes
-          this.selection.selectedShapes.forEach((shape) => {
+          // History for all selected shapes: one undo step.
+          this.batch(() => this.selection.selectedShapes.forEach((shape) => {
             const oldPos = this.originalPositions.get(shape.id) || {
               x: 0,
               y: 0,
@@ -2006,8 +2582,14 @@ export class Game {
               oldPosition: oldPos,
               newPosition: newPos,
             });
-          });
+          }));
           this.originalPositions.clear();
+        }
+        if (this.carried.length) {
+          // Carried shapes moved with their frame; the selection is the frame again.
+          const carried = new Set(this.carried);
+          this.selection.selectedShapes = this.selection.selectedShapes.filter((s) => !carried.has(s));
+          this.carried = [];
         }
 
         this.selection.isDragging = false;
@@ -2040,6 +2622,7 @@ export class Game {
               z: this.nextZ(),
               timestamp: Date.now(),
             };
+            if (isFrame(shape)) payload.fill = "none"; // its look is its own
 
             this.addToHistory({
               type: "draw",
@@ -2191,6 +2774,7 @@ export class Game {
   }
 
   private onMouseLeave = () => {
+    this.pointer = null;
     if (this.laserActive) {
       this.laserActive = false;
       this.flushLaser();
@@ -2360,6 +2944,7 @@ export class Game {
   // --- Event Handlers ---
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    if (this.presenting) return; // the frame fills the screen
     this.stopFollowing();
     const pos = this.getMousePos(e);
     if (e.ctrlKey) {
@@ -2504,6 +3089,18 @@ export class Game {
           ...(kind && { kind }),
         };
       }
+      case Tools.Frame: {
+        const n = this.tempShapes.filter((s) => isFrame(s.shape)).length + 1;
+        return {
+          type: "rect",
+          kind: "frame",
+          x: Math.min(startX, lastX),
+          y: Math.min(startY, lastY),
+          width: Math.abs(lastX - startX),
+          height: Math.abs(lastY - startY),
+          label: `Frame ${n}`,
+        };
+      }
       case Tools.Ellipse:
         return {
           type: "ellipse",
@@ -2577,6 +3174,14 @@ export class Game {
       switch (shape.type) {
         case "rect":
         case "ellipse":
+          if (isSticky(shape)) {
+            this.drawSticky(tempShape, opts);
+            break;
+          }
+          if (isFrame(shape)) {
+            this.drawFrame(tempShape, opts);
+            break;
+          }
           if (opts.fill !== false) this.fillShape(tempShape, opts.color);
           this.traceShape(shape);
           this.ctx.stroke();
@@ -2865,7 +3470,7 @@ export class Game {
     this.ctx.restore();
   }
 
-  private lastSelectionCount = 0;
+  private lastSelectionKey = "";
   private lastZoom = 100;
   /** Moves received for shapes not on the canvas yet (see un-erase). */
   private pendingMoves = new Map<string, Payload>();
@@ -2988,10 +3593,16 @@ export class Game {
       this.lastZoom = zoom;
       this.onRoomEvent?.({ type: "zoom", percent: zoom });
     }
-    const count = this.selection.selectedShapes.length;
-    if (count !== this.lastSelectionCount) {
-      this.lastSelectionCount = count;
-      this.onRoomEvent?.({ type: "selection", count });
+    const sel = this.selection.selectedShapes;
+    const count = sel.length;
+    const firstGroup = sel[0]?.group;
+    const oneGroup = !!firstGroup && sel.every((s) => s.group === firstGroup);
+    const canGroup = count >= 2 && !oneGroup;
+    const canUngroup = sel.some((s) => s.group);
+    const selKey = `${count}:${canGroup}:${canUngroup}`;
+    if (selKey !== this.lastSelectionKey) {
+      this.lastSelectionKey = selKey;
+      this.onRoomEvent?.({ type: "selection", count, canGroup, canUngroup });
     }
     const { width, height } = this.canvas;
 
@@ -3036,7 +3647,24 @@ export class Game {
     };
     this.lodStep = sc < LOD_BELOW_SCALE ? 1 / sc : 0;
 
-    this.tempShapes.forEach((tempShape) => {
+    this.emitFrames();
+    const shown = this.presenting ? this.tempShapes.find((s) => s.id === this.presenting) : undefined;
+    if (shown) {
+      // Presenting: only what's inside the frame shows.
+      const f = normRect(shown.shape as RectShape);
+      this.ctx.save();
+      this.ctx.beginPath();
+      this.ctx.rect(f.x, f.y, f.w, f.h);
+      // A faint panel, so the slide's edges show.
+      this.ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+      this.ctx.fill();
+      this.ctx.clip();
+    }
+    // Frames go under everything else, whatever their order.
+    const drawOrder = shown
+      ? this.tempShapes.filter((s) => !isFrame(s.shape))
+      : [...this.tempShapes.filter((s) => isFrame(s.shape)), ...this.tempShapes.filter((s) => !isFrame(s.shape))];
+    drawOrder.forEach((tempShape) => {
       // The textarea shows this text while it's being edited.
       if (tempShape.id === this.editor?.shapeId) return;
       if (!this.onScreen(tempShape, view)) return;
@@ -3056,6 +3684,7 @@ export class Game {
       this.drawShape(tempShape, isMarkedForErasure ? { color } : {});
       this.ctx.globalAlpha = 1; // Reset alpha
     });
+    if (shown) this.ctx.restore();
 
     // Draw current shape
     if (this.drawing.active) {
@@ -3105,6 +3734,19 @@ export class Game {
 
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    if (this.presenting) {
+      if (["ArrowRight", "ArrowDown", "PageDown", " ", "Enter"].includes(e.key)) {
+        e.preventDefault();
+        this.presentStep(1);
+      } else if (["ArrowLeft", "ArrowUp", "PageUp", "Backspace"].includes(e.key)) {
+        e.preventDefault();
+        this.presentStep(-1);
+      } else if (e.key === "Escape") {
+        e.preventDefault();
+        this.present(null);
+      }
+      return;
+    }
     if (this.readOnly && e.key !== "Escape") return; // every other key edits
 
     if (mod && key === "z" && !e.shiftKey) {
@@ -3117,6 +3759,11 @@ export class Game {
       if (this.selectedTool !== Tools.Interact) return;
       e.preventDefault();
       this.selectAll();
+    } else if (mod && key === "g") {
+      if (!this.selection.selectedShapes.length) return;
+      e.preventDefault();
+      if (e.shiftKey) this.ungroupSelected();
+      else this.groupSelected();
     } else if (mod && key === "d") {
       if (!this.selection.selectedShapes.length) return; // keep browser's Ctrl+D
       e.preventDefault();
@@ -3183,6 +3830,13 @@ export class Game {
     return `${size}px ${this.fontFamily}`;
   }
 
+  /** The font a shape's label is set in, by size: notes are handwritten. */
+  private labelFont(shape: Shapes): (size: number) => string {
+    return isSticky(shape)
+      ? (size) => `${STICKY_FONT_WEIGHT} ${size}px ${this.handFamily}`
+      : (size) => this.textFont(size);
+  }
+
   // --- Shape labels ---
 
   /** Where a rect/ellipse's label may go, in world units. */
@@ -3191,6 +3845,9 @@ export class Game {
     let kind: string;
     if (shape.type === "rect") {
       const r = normRect(shape);
+      // A frame's name is above it: that's where it's edited and clicked.
+      if (shape.kind === "frame")
+        return { x: r.x, y: r.y - FRAME_TAG_H - FRAME_TAG_GAP, w: Math.max(r.w, 40), h: FRAME_TAG_H };
       b = { x: r.x, y: r.y, w: r.w, h: r.h };
       kind = shape.kind ?? "rect";
     } else if (shape.type === "ellipse") {
@@ -3246,10 +3903,11 @@ export class Game {
     const box = this.labelBox(shape);
     if (!box || !text) return null;
     this.ctx.save();
-    let fontSize = LABEL_SIZE;
+    const fontAt = this.labelFont(shape);
+    let fontSize = isSticky(shape) ? STICKY_LABEL_SIZE : LABEL_SIZE;
     let lines: string[];
     for (;;) {
-      this.ctx.font = this.textFont(fontSize);
+      this.ctx.font = fontAt(fontSize);
       lines = this.wrapLabel(text, box.w);
       const fits = lines.length * fontSize * TEXT_LINE_HEIGHT <= box.h;
       if (fits || fontSize <= LABEL_MIN_SIZE) break;
@@ -3264,6 +3922,7 @@ export class Game {
       box,
       lines,
       fontSize,
+      fontAt,
       lineHeight,
       baseline: (lineHeight - (ascent + descent)) / 2 + ascent,
     };
@@ -3282,7 +3941,7 @@ export class Game {
     const ctx = this.ctx;
     ctx.save();
     ctx.fillStyle = ctx.strokeStyle; // the fill pass changed fillStyle
-    ctx.font = this.textFont(l.fontSize);
+    ctx.font = l.fontAt(l.fontSize);
     ctx.textAlign = "center";
     ctx.textBaseline = "alphabetic";
     const top = l.box.y + (l.box.h - l.lines.length * l.lineHeight) / 2;
@@ -3310,7 +3969,7 @@ export class Game {
   private findLabelTarget(pos: Point): Payload | undefined {
     for (let i = this.tempShapes.length - 1; i >= 0; i--) {
       const shape = this.tempShapes[i]!;
-      if (canHaveLabel(shape.shape) && this.containsPoint(shape, pos)) return shape;
+      if (canHaveLabel(shape.shape) && !isFrame(shape.shape) && this.containsPoint(shape, pos)) return shape;
     }
     return undefined;
   }
@@ -3338,7 +3997,7 @@ export class Game {
           after: JSON.parse(JSON.stringify(target.shape)),
         });
       }
-      if (this.selectedTool === Tools.Text) this.finishedShape(target);
+      if (this.selectedTool === Tools.Text || this.selectedTool === Tools.Sticky) this.finishedShape(target);
       else if (this.selectedTool === Tools.Interact) {
         this.selection.selectedShapes = [target];
         this.selection.selectedShape = target;
@@ -3356,18 +4015,36 @@ export class Game {
    * Null when there's nothing to export.
    */
   public exportPng(): Promise<Blob | null> {
+    // Selected frames export as what's in them: their area exactly, clipped,
+    // without the frame's own border and name.
+    const frames = this.selection.selectedShapes.filter((s) => isFrame(s.shape));
+    const frameOnly = frames.length > 0 && frames.length === this.selection.selectedShapes.length;
     const picked = new Set(this.selection.selectedShapes.map((s) => s.id));
-    const shapes = this.tempShapes.filter(
-      (s) => (!picked.size || picked.has(s.id)) && (s.function === "draw" || s.function === "move")
-    );
-    const bounds = this.contentBounds(shapes);
-    if (!bounds) return Promise.resolve(null);
-    let { minX, minY } = bounds;
-    const { maxX, maxY } = bounds;
-    minX -= EXPORT_PADDING;
-    minY -= EXPORT_PADDING;
-    const w = maxX + EXPORT_PADDING - minX;
-    const h = maxY + EXPORT_PADDING - minY;
+    let shapes: Payload[];
+    let minX: number, minY: number, maxX: number, maxY: number;
+    if (frameOnly) {
+      const boxes = frames.map((f) => normRect(f.shape as RectShape));
+      minX = Math.min(...boxes.map((b) => b.x));
+      minY = Math.min(...boxes.map((b) => b.y));
+      maxX = Math.max(...boxes.map((b) => b.x + b.w));
+      maxY = Math.max(...boxes.map((b) => b.y + b.h));
+      const area: Extent = { minX, minY, maxX, maxY };
+      shapes = this.tempShapes.filter((s) => !isFrame(s.shape) && this.onScreen(s, area));
+    } else {
+      shapes = this.tempShapes.filter(
+        (s) => (!picked.size || picked.has(s.id)) && (s.function === "draw" || s.function === "move")
+      );
+      const bounds = this.contentBounds(shapes);
+      if (!bounds) return Promise.resolve(null);
+      // Room for frame names, which sit above their frames.
+      const nameRoom = shapes.some((s) => isFrame(s.shape)) ? FRAME_TAG_H + FRAME_TAG_GAP : 0;
+      minX = bounds.minX - EXPORT_PADDING;
+      minY = bounds.minY - EXPORT_PADDING - nameRoom;
+      maxX = bounds.maxX + EXPORT_PADDING;
+      maxY = bounds.maxY + EXPORT_PADDING;
+    }
+    const w = maxX - minX;
+    const h = maxY - minY;
     const scale = Math.min(EXPORT_SCALE, EXPORT_MAX_PX / Math.max(w, h));
 
     const out = document.createElement("canvas");
@@ -3383,6 +4060,13 @@ export class Game {
     // Draw with the normal drawing code, pointed at the export canvas.
     const screen = this.ctx;
     this.ctx = ctx;
+    if (frameOnly) {
+      ctx.beginPath();
+      ctx.rect(minX, minY, w, h);
+      ctx.clip();
+    }
+    // Frames under everything, as on the canvas.
+    shapes = [...shapes.filter((s) => isFrame(s.shape)), ...shapes.filter((s) => !isFrame(s.shape))];
     try {
       for (const s of shapes) {
         const color = this.styleOf(s).color;
@@ -3468,7 +4152,9 @@ export class Game {
           ? shape.fontSize
           : TEXT_DEFAULT_SIZE / this.current.scale,
       color: labelOf
-        ? this.styleOf(labelOf).color
+        ? isSticky(labelOf.shape)
+          ? STICKY_INK
+          : this.styleOf(labelOf).color
         : existing
           ? this.styleOf(existing).color
           : this.style.color,
@@ -3513,7 +4199,7 @@ export class Game {
       const style = ed.el.style;
       style.left = `${box.x * scale + this.current.x + rect.left}px`;
       style.top = `${(box.y + (box.h - h) / 2) * scale + this.current.y + rect.top}px`;
-      style.font = this.textFont(l.fontSize * scale);
+      style.font = l.fontAt(l.fontSize * scale);
       style.lineHeight = `${l.lineHeight * scale}px`;
       style.color = ed.color;
       style.caretColor = ed.color;
@@ -3617,6 +4303,8 @@ export class Game {
     if (this.readOnly) return;
     if (this.selectedTool !== Tools.Interact || this.editor) return;
     const pos = this.getMousePos(e);
+    const named = this.frameNameAt(pos);
+    if (named) return this.openLabelEditor(named);
     const hit = this.findTextAt(pos);
     const container = hit ? undefined : this.findLabelTarget(pos);
     if (hit?.shape.type === "text") {
@@ -3700,6 +4388,9 @@ export class Game {
         return selectedShape;
       }
     }
+    // A frame's name is its handle: its inside is mostly other shapes' room.
+    const named = this.frameNameAt(pos);
+    if (named) return named;
     // Repeated clicks on one spot cycle through the shapes stacked there; a
     // click anywhere else starts again from the top one.
     const last = this.lastHitPos;
@@ -4073,6 +4764,9 @@ export class Game {
     this.canvas.removeEventListener("mouseleave", this.onMouseLeave);
     this.canvas.removeEventListener("dblclick", this.onDoubleClick);
     document.removeEventListener("keydown", this.onKeyDown);
+    document.removeEventListener("copy", this.onCopy);
+    document.removeEventListener("cut", this.onCut);
+    document.removeEventListener("paste", this.onPaste);
     clearInterval(this.cursorPurge);
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
     if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);

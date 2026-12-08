@@ -99,7 +99,11 @@ read `localStorage` or call the API with raw axios outside of it.
 - Every user-visible change goes through `render()`. If a handler changes
   state, it must end in a render, otherwise the UI looks stuck (the marquee bug).
 - Undo history records the **inverse** of each action (draw, erase, move,
-  style, update, order). A new action type needs both undo and redo.
+  style, update, order, regroup). A new action type needs both undo and redo.
+- One gesture is one undo step. Anything that changes several shapes at
+  once (a multi-shape move or resize, delete, duplicate, paste, restyle,
+  reorder, an eraser stroke, grouping) runs inside `batch()`, which records
+  its actions as one `BatchAction`. Batches nest; only the outermost records.
 - `update` stores before and after snapshots of the whole shape. Use it for
   anything that changes more than position, such as a resize or a text edit.
   Don't record a history entry for a change that did nothing.
@@ -142,6 +146,7 @@ interface Payload {
   fill?: "none" | "solid" | "hatch" | "rough" | "scribble"; // rect and ellipse only; missing = none; "scribble" is retired and drawn as rough
   fillColor?: string;            // rect and ellipse only; missing = color
   z?: number;                    // stacking order, higher on top; missing = 0
+  group?: string;                // shapes sharing one select and move as one; missing = ungrouped
   timestamp: number;
 }
 ```
@@ -167,6 +172,19 @@ version.
   - Rounded rectangle, diamond and triangle are `rect` with
     `kind: "rounded" | "diamond" | "triangle"`. They share move, resize and
     sync code, and old clients draw a plain rectangle.
+  - Sticky notes are `rect` with `kind: "sticky"`, a solid `fill` in the
+    note colour, and their text in `label`. Old clients draw a filled
+    rectangle with its label.
+  - Frames are `rect` with `kind: "frame"`, `fill: "none"`, and their name
+    in `label` (missing name: "Frame"). They always paint under other
+    shapes, and their name sits above them (`labelBox()` is that strip).
+    A shape is in a frame when its bounds lie wholly inside
+    (`frameContents()`); it is not stored on the shape. Old clients draw a
+    rectangle.
+  - Groups are a shared `group` id on each member, not a container shape.
+    Selecting any member selects all of them (`expandGroups()`). A copy,
+    duplicate or paste gets fresh group ids, so it never joins the original's
+    group.
   - Labels are `label?: string` on `rect` and `ellipse`, not a separate text
     shape, so they move, resize, undo and sync with the shape for free. Old
     clients just don't draw them. `labelBox()` is the area inside each
@@ -177,7 +195,18 @@ version.
   `normRect()`. New shapes are stored normalized.
 - Never rename or remove a field that is already stored.
 - Export (`exportPng()`) draws with `drawShape()` pointed at an offscreen
-  canvas, so anything new that `drawShape()` draws is exported too.
+  canvas, so anything new that `drawShape()` draws is exported too. With only
+  frames selected it exports exactly their area, clipped, without the frame
+  itself.
+- **Clipboard.** Copy writes `text/plain` JSON:
+  `{ type: "draw.app/shapes", version: 1, shapes: Payload[] }`. Plain text
+  works across tabs, rooms and browsers with no permission prompt. Paste
+  treats it as untrusted input. `readClipboardShapes()` checks each shape's
+  type and caps the paste at 2,000 shapes. Pasted shapes get new ids, with
+  connector binds and groups remapped among them, and land centred on the
+  pointer. Any other text becomes a text shape, capped at 10,000 characters.
+  A paste must be sent as `function: "draw"`, set **after**
+  `updateShapePosition()`, which marks a shape as a move.
 - A move or restyle rewrites the stored row in place (debounced `updateMany`
   by shape id). It must copy **all** style fields, otherwise other viewers lose
   the style.

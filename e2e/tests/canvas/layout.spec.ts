@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { connect, createRoom, signup } from "../../lib/api";
-import { gotoCanvas, signInContext } from "../../lib/canvas";
+import { drag, gotoCanvas, newCanvas, signInContext } from "../../lib/canvas";
 
 test("the top bar's back button, tools and people never overlap", async ({ page }) => {
   test.setTimeout(90_000);
@@ -11,7 +11,7 @@ test("the top bar's back button, tools and people never overlap", async ({ page 
   peers.forEach((p) => p.send({ type: "subscribe", roomId: room.id }));
   await signInContext(page.context(), user);
 
-  for (const width of [640, 768, 1024, 1280, 1440, 1719, 1720, 2560]) {
+  for (const width of [640, 768, 1024, 1280, 1440, 1720, 1899, 1900, 2560]) {
     await page.setViewportSize({ width, height: 800 });
     await gotoCanvas(page, room.id);
     await expect(page.getByRole("group", { name: "People in this room" }).getByRole("button").first()).toBeVisible();
@@ -36,4 +36,26 @@ test("the top bar's back button, tools and people never overlap", async ({ page 
     if (width >= 768) expect(r.scrolls, `${width}px: tools cut off`).toBe(false);
   }
   peers.forEach((p) => p.ws.close());
+});
+
+test("the quick-action bar fits, even at its widest", async ({ page }) => {
+  await newCanvas(page);
+  // Its widest: a selection (To front/back, Ungroup) and frames (Present).
+  await page.keyboard.press("f");
+  await drag(page, [300, 200], [700, 500]);
+  await page.keyboard.press("r");
+  await drag(page, [350, 250], [450, 350]);
+  await page.keyboard.press("v");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.press("Control+g");
+  await expect(page.locator("button[aria-label='Ungroup']:visible")).toBeVisible();
+  await expect(page.locator("button[aria-label='Present']:visible")).toBeVisible();
+  for (const width of [768, 1024, 1280, 1439, 1440, 1920]) {
+    await page.setViewportSize({ width, height: 800 });
+    const scrolls = await page.evaluate(() => {
+      const bar = document.querySelector("button[aria-label='Export']")!.closest("div.overflow-x-auto") as HTMLElement;
+      return bar.scrollWidth > bar.clientWidth + 1;
+    });
+    expect(scrolls, `${width}px: quick actions cut off`).toBe(false);
+  }
 });

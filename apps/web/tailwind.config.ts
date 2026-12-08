@@ -26,6 +26,7 @@ const config: Pick<Config, "content" | "presets" | "theme"> = {
         display: ["var(--font-display)", "Georgia", "serif"],
         sans: ["var(--font-sans)", "system-ui", "sans-serif"],
         mono: ["var(--font-mono)", "ui-monospace", "monospace"],
+        hand: ["var(--font-hand)", "cursive"],
       },
       boxShadow: {
         hard: "4px 4px 0 0 #1B1A1F",

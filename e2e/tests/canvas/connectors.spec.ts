@@ -106,7 +106,8 @@ test("connectors stay attached to their shapes", async ({ page, context }) => {
     const copyConn = copies.find((r) => r.shape.type === "line" && r.shape.arrowEnd)!.shape;
     expect(ids.has(copyConn.startBind)).toBe(true);
     expect(ids.has(copyConn.endBind)).toBe(true);
-    for (let i = 0; i < 4; i++) await page.keyboard.press("Control+z");
+    // One undo takes back the whole duplicate.
+    await page.keyboard.press("Control+z");
     await expect.poll(() => shapes().length).toBe(4);
   });
 

@@ -1,6 +1,6 @@
 import "./globals.css";
 import type { Metadata } from "next";
-import { Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
+import { Caveat, Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
 
 const display = Instrument_Serif({
   subsets: ["latin"],
@@ -9,6 +9,8 @@ const display = Instrument_Serif({
   variable: "--font-display",
 });
 const sans = Inter({ subsets: ["latin"], variable: "--font-sans" });
+// Sticky notes' handwriting (drawn on the canvas; see Game.ts).
+const hand = Caveat({ subsets: ["latin"], weight: "600", variable: "--font-hand" });
 const mono = JetBrains_Mono({
   subsets: ["latin"],
   weight: ["400", "500"],
@@ -29,7 +31,7 @@ export default function RootLayout({
   return (
     <html lang="en">
       <body
-        className={`${display.variable} ${sans.variable} ${mono.variable} font-sans`}
+        className={`${display.variable} ${sans.variable} ${mono.variable} ${hand.variable} font-sans`}
       >
         {children}
       </body>
