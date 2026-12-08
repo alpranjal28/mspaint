@@ -40,6 +40,7 @@ export async function settled(page: Page, { saved = true }: { saved?: boolean } 
   const canvas = page.locator("canvas");
   await expect(canvas).toHaveAttribute("data-loaded", "1");
   await expect(canvas).not.toHaveAttribute("data-moving", "1");
+  await expect(canvas).not.toHaveAttribute("data-queued", "1");
   if (saved) await expect(canvas).toHaveAttribute("data-unsaved", "0");
 }
 

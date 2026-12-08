@@ -57,3 +57,20 @@ test("un-erase confirms to the sender as sent, with the stored shape; unknown wr
   A.ws.close();
   B.ws.close();
 });
+
+test("moves of the same shape id in two rooms are both stored", async () => {
+  const owner = await signup("owner");
+  const [r1, r2] = await Promise.all([createRoom(owner.token), createRoom(owner.token)]);
+  for (const r of [r1, r2]) insertStoredShape(r.id, rect("same", 0));
+  const live = await connect(owner.token);
+  for (const r of [r1, r2]) live.send({ type: "subscribe", roomId: r.id });
+  await waitFor(() => live.inbox.filter((m) => m.type === "subscribed").length === 2);
+
+  // Moves are saved a moment after the last one; one room's mustn't cancel the other's.
+  const move = (x: number) => JSON.stringify({ ...rect("same", x), function: "move", timestamp: 2 });
+  live.send({ type: "chat", roomId: r1.id, message: move(100) });
+  live.send({ type: "chat", roomId: r2.id, message: move(200) });
+  const xOf = (roomId: number) => Number(sql(`select message::json->'shape'->>'x' from "Chat" where "roomId"=${roomId}`));
+  expect(await waitFor(() => xOf(r1.id) === 100 && xOf(r2.id) === 200)).toBeTruthy();
+  live.ws.close();
+});

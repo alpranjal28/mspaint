@@ -3,9 +3,8 @@ import { toRoomRaw, type Client } from "./rooms.js";
 
 // --- Shape writes: stored, then sent to the whole room (the sender too) ---
 
-// Debounce timers and latest move messages per shape id
-// moveDebounceTimers: stores a timer for each shape's move action
-// latestMoveMessages: stores the latest move message for each shape
+// Moves are saved at most every 80ms per shape: the latest one wins. Keyed
+// by `roomId:shapeId`.
 const moveDebounceTimers: Record<string, NodeJS.Timeout> = {};
 const latestMoveMessages: Record<string, any> = {};
 
@@ -40,24 +39,28 @@ export async function handleChat({ ws, connection, userId, dropped }: Client, pa
   if (action === "move" && shapeId) {
     // move action with debounce for database update,
     // broadcast works without debounce
-    latestMoveMessages[shapeId] = messageContent;
-    if (moveDebounceTimers[shapeId])
-      clearTimeout(moveDebounceTimers[shapeId]);
-    moveDebounceTimers[shapeId] = setTimeout(async () => {
+    // Keyed by room too: the same shape id in two rooms must not cancel
+    // each other's save.
+    const key = `${roomId}:${shapeId}`;
+    latestMoveMessages[key] = messageContent;
+    if (moveDebounceTimers[key])
+      clearTimeout(moveDebounceTimers[key]);
+    moveDebounceTimers[key] = setTimeout(async () => {
+      const message = latestMoveMessages[key];
+      delete moveDebounceTimers[key];
+      delete latestMoveMessages[key];
       await prismaClient.chat.updateMany({
         where: { shapeId: shapeId, roomId: roomId },
         data: {
-          message: latestMoveMessages[shapeId],
+          message,
           updatedAt: new Date(),
           erased: false,
         },
       });
-      delete moveDebounceTimers[shapeId];
-      delete latestMoveMessages[shapeId];
       console.log("Moved shape", shapeId, "in room", roomId);
     }, 80);
     // Broadcast move to all room members
-    toRoomRaw(roomId, JSON.stringify({ type: "broadcasted", message: latestMoveMessages[shapeId], roomId, userId }));
+    toRoomRaw(roomId, JSON.stringify({ type: "broadcasted", message: messageContent, roomId, userId }));
     return;
   }
   if (action === "draw" && shapeId) {

@@ -136,7 +136,16 @@ read `localStorage` or call the API with raw axios outside of it.
     Each one waits in an outbox until the server echoes it back (it does that
     only after storing it). Unconfirmed writes are re-sent after 5s and on
     every rejoin, so a dropped link loses nothing. Queued moves of one shape
-    collapse to the latest.
+    collapse to the latest. Our own echoed moves aren't applied again: mid-drag
+    they're older than what we show.
+  - **A drag or resize batches its moves.** While one runs (`live`), moves wait
+    in `liveMoves` and go every `LIVE_MOVE_INTERVAL_MS` (50ms), and at once
+    on release, so a selection of N shapes sends N writes per batch, not per
+    pointer move. They count in `unsaved`. Each pointer move draws the board
+    **once**, after the whole selection has moved: don't render per shape.
+  - Incoming shape messages draw on the next frame (`requestRender()`), one
+    draw however many arrive. Save status (`sync`) reaches React at most every
+    250ms: each event re-renders the page around the canvas.
   - Cursors, laser and viewport use `sendRaw()`: sent now or never.
   - On rejoin, `Game` re-sends the outbox, then reloads the board from the
     server and reconciles in place (shapes with writes still waiting keep
@@ -310,8 +319,9 @@ version.
   pointer. Any other text becomes a text shape, capped at 10,000 characters.
   A paste must be sent as `function: "draw"`, set **after**
   `updateShapePosition()`, which marks a shape as a move.
-- A move or restyle rewrites the stored row in place (debounced `updateMany`
-  by shape id). It must copy **all** style fields, otherwise other viewers lose
+- A move or restyle rewrites the stored row in place (debounced `updateMany`,
+  keyed by room and shape id: the same id in two rooms mustn't cancel each
+  other's save). It's echoed at once, and stored about 80ms later. It must copy **all** style fields, otherwise other viewers lose
   the style.
 - Layer order is `z`. `Game` keeps `tempShapes` sorted by `z` (a stable sort
   in `render()`), so array order is paint order and hit-testing walks it from
@@ -766,9 +776,10 @@ and nothing else:
 | --- | --- |
 | `data-loaded="1"` | The stored shapes are loaded and drawn. |
 | `data-moving="1"` | The camera is still easing (zoom, fit, pan, following). Gone once it lands. |
+| `data-queued="1"` | A draw is queued for the next frame (shapes arrived from others). |
 | `data-unsaved` | How many of your changes the server hasn't confirmed yet. `"0"` when none. |
 
-`settled(page)` waits for all three: loaded, still, nothing unconfirmed.
+`settled(page)` waits for all of them: loaded, still, drawn, nothing unconfirmed.
 `gotoCanvas()`, `drag()` and `stroke()` end with it, so most tests never
 call it. Call it after a zoom key, Fit or Undo, and before checking that
 something did **not** happen (a viewer's drag, a tap that shouldn't draw).

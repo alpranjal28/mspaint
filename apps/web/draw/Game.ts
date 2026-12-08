@@ -55,6 +55,8 @@ import {
   TEXT_MIN_SIZE,
   VIEWPORT_SEND_INTERVAL_MS,
   ZOOM_STEPS,
+  LIVE_MOVE_INTERVAL_MS,
+  SYNC_EVENT_INTERVAL_MS,
 } from "./constants";
 import {
   distToSegment,
@@ -148,6 +150,13 @@ export class Game {
   private disposed = false;
   private erasedWhileLoading = new Set<string>();
   private lastSyncKey = "";
+  private syncTimer?: number;
+  /** Set while a pointer move drags or resizes: its moves are batched (flushLive). */
+  private live = false;
+  private liveMoves = new Map<string, Payload>();
+  private liveTimer?: number;
+  /** A render is queued for the next frame (requestRender). */
+  private renderFrame = 0;
   /**
    * Bounds of pencil strokes and text, the costly ones to measure (every
    * point; text layout). Keyed by a fingerprint of the shape, so an edit in
@@ -518,9 +527,12 @@ export class Game {
       } else if (data.type === "cursor-leave") {
         if (this.cursors.delete(data.connId)) this.render();
       } else if (data.type === "broadcasted") {
-        this.outbox.confirm(data.message);
+        const ours = this.outbox.confirm(data.message);
         try {
           const message = JSON.parse(data.message);
+          // Our own move coming back: we already show it, or a newer one
+          // (mid-drag, an older position would make the shape jump back).
+          if (ours && message.function === "move") return;
           this.handleSocketMessage(message, typeof data.stored === "string" ? data.stored : undefined);
         } catch (error) {
           console.error("Error parsing socket message:", error);
@@ -582,7 +594,20 @@ export class Game {
         break;
       }
     }
-    this.render();
+    // Once per frame however many arrive: a group moved by someone else is
+    // one message per shape.
+    this.requestRender();
+  }
+
+  /** Renders on the next frame; calls before then share it. data-queued meanwhile, for tests. */
+  private requestRender() {
+    if (this.renderFrame) return;
+    this.canvas.dataset.queued = "1";
+    this.renderFrame = requestAnimationFrame(() => {
+      this.renderFrame = 0;
+      delete this.canvas.dataset.queued;
+      if (!this.disposed) this.render();
+    });
   }
 
   // initalises all Listeners at boot
@@ -1160,9 +1185,9 @@ export class Game {
 
   // --- Shape Manipulation ---
   private moveShape(payload: Payload, x: number, y: number): void {
+    // No render here: a drag moves the whole selection, then draws once.
     updateShapePosition(payload, { x, y });
     this.sendShapeMessage(payload);
-    this.animate();
   }
 
   // --- History Management ---
@@ -1834,11 +1859,34 @@ export class Game {
     } else {
       message = payload;
     }
+    // Mid-drag or resize: only the latest state of each shape goes, a few
+    // times a second (flushLive), not one write per shape per pointer move.
+    if (this.live && message?.function === "move" && message.id) {
+      this.liveMoves.set(message.id, message);
+      if (this.liveTimer === undefined)
+        this.liveTimer = window.setTimeout(this.flushLive, LIVE_MOVE_INTERVAL_MS);
+      this.emitSync();
+      return;
+    }
     this.sendShape(message);
     // Whoever moves a shape also saves where its connectors now end.
     if (message?.shape && message.shape.type !== "line" && message.function === "move")
       this.sendConnectorsOf(message.id);
   }
+
+  /** Sends the drag's queued moves (see sendShapeMessage): on a timer, and on release. */
+  private flushLive = () => {
+    if (this.liveTimer !== undefined) clearTimeout(this.liveTimer);
+    this.liveTimer = undefined;
+    if (!this.liveMoves.size) return;
+    const moves = [...this.liveMoves.values()];
+    this.liveMoves.clear();
+    for (const m of moves) {
+      // The shape as it is now: it may have moved on since it was queued.
+      m.timestamp = Date.now();
+      this.sendShapeMessage(m);
+    }
+  };
 
   // --- Connectors ---
   private connectorsOf(id: string): Payload[] {
@@ -2534,6 +2582,7 @@ export class Game {
         // We're doing a box selection, just need to update the render
         this.render();
       } else if (this.selection.isResizing) {
+        this.live = true;
         if (
           this.selection.resizeHandle === "start" ||
           this.selection.resizeHandle === "end"
@@ -2545,7 +2594,9 @@ export class Game {
           const p = this.snapPoint(pos, e);
           this.resizeGroup(p.x, p.y, e);
         }
+        this.live = false;
       } else if (this.selection.isDragging) {
+        this.live = true;
         this.detachSelectedLines();
         // Everything below moves relative to pos: shifting it snaps the lot.
         const snap = this.dragSnap(pos, e);
@@ -2573,6 +2624,8 @@ export class Game {
             this.moveShape(shape, pos.x - offset.x, pos.y - offset.y);
           }
         });
+        this.live = false;
+        this.animate();
       } else if (this.selection.selectedShape) {
         const handle = this.getBoundingBoxResizeHandle(pos);
         if (handle) {
@@ -2600,6 +2653,8 @@ export class Game {
   };
 
   private onMouseUp = (e: MouseEvent) => {
+    // The drag's last position goes now, not on the timer.
+    this.flushLive();
     const pos = this.getMousePos(e);
     if (this.laserActive) {
       this.laserActive = false;
@@ -2784,9 +2839,19 @@ export class Game {
     const stale = this.outbox.stale;
     const pending = this.unsaved;
     const key = `${pending}:${stale}:${this.resyncing}`;
-    if (key === this.lastSyncKey) return;
-    this.lastSyncKey = key;
-    this.onRoomEvent?.({ type: "sync", pending, stale, resyncing: this.resyncing });
+    if (key === this.lastSyncKey || this.syncTimer !== undefined) return;
+    // At most a few times a second: while shapes move, the count changes on
+    // every write and echo, and each event re-renders the page around the canvas.
+    this.syncTimer = window.setTimeout(() => {
+      this.syncTimer = undefined;
+      if (this.disposed) return;
+      const stale = this.outbox.stale;
+      const pending = this.unsaved;
+      const key = `${pending}:${stale}:${this.resyncing}`;
+      if (key === this.lastSyncKey) return;
+      this.lastSyncKey = key;
+      this.onRoomEvent?.({ type: "sync", pending, stale, resyncing: this.resyncing });
+    }, SYNC_EVENT_INTERVAL_MS);
   }
 
   /**
@@ -2794,11 +2859,11 @@ export class Game {
    * before closing while there are any.
    */
   public get unsaved(): number {
-    return this.outbox.length + this.images.pending;
+    return this.outbox.length + this.images.pending + this.liveMoves.size;
   }
   /** Whether a write of this shape is still waiting to be saved. */
   public unsavedShape(id: string): boolean {
-    return this.outbox.has(id);
+    return this.outbox.has(id) || this.liveMoves.has(id);
   }
 
 
@@ -4713,6 +4778,9 @@ export class Game {
   cleanup() {
     this.disposed = true;
     cancelAnimationFrame(this.frame);
+    cancelAnimationFrame(this.renderFrame);
+    this.flushLive();
+    if (this.syncTimer !== undefined) clearTimeout(this.syncTimer);
     clearInterval(this.outboxTick);
     window.removeEventListener("online", this.images.online);
     this.images.dispose();

@@ -49,6 +49,11 @@ export const BIND_REACH = 8; // screen px outside a shape that still attaches
 
 export const CURSOR_SEND_INTERVAL_MS = 40; // ~25 updates/s per person
 export const VIEWPORT_SEND_INTERVAL_MS = 100; // the view, for anyone following you
+// A drag or resize sends each moved shape at most this often (~20/s): smooth
+// enough for others, and a group of many shapes doesn't flood the link.
+export const LIVE_MOVE_INTERVAL_MS = 50;
+// Save status reaches the UI at most this often (it re-renders the page).
+export const SYNC_EVENT_INTERVAL_MS = 250;
 
 export const CURSOR_STALE_MS = 30_000; // safety net if a leave message is missed
 /**

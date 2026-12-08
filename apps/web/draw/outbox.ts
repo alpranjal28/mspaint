@@ -8,6 +8,14 @@ import { RESEND_AFTER_MS } from "./constants";
  */
 export class Outbox {
   private items: { id: string; fn: string; text: string; sentAt: number }[] = [];
+  /** Sent moves since replaced by a newer one: their echoes are still ours. */
+  private replaced = new Set<string>();
+
+  private superseded(text: string) {
+    this.replaced.add(text);
+    // Echoes that never come (a dropped link) mustn't pile up.
+    if (this.replaced.size > 500) this.replaced.delete(this.replaced.values().next().value!);
+  }
 
   constructor(
     /** Sends one write now; false when the link is down. */
@@ -31,7 +39,14 @@ export class Outbox {
     const id = String(message.id ?? "");
     const fn = String(message.function ?? "");
     // Only the latest position of a shape matters: an older queued move is replaced.
-    if (fn === "move") this.items = this.items.filter((o) => !(o.fn === "move" && o.id === id));
+    if (fn === "move") {
+      this.items = this.items.filter((o) => {
+        if (o.fn !== "move" || o.id !== id) return true;
+        // Already sent: its echo may still come, and must still read as ours.
+        if (o.sentAt) this.superseded(o.text);
+        return false;
+      });
+    }
     this.items.push({ id, fn, text: JSON.stringify(message), sentAt: 0 });
     this.flush();
   }
@@ -47,12 +62,13 @@ export class Outbox {
     this.changed();
   }
 
-  /** The server echoed a write: if it was ours, it's saved. */
-  confirm(text: unknown) {
+  /** The server echoed a write: if it was ours, it's saved (and true). */
+  confirm(text: unknown): boolean {
     const i = this.items.findIndex((o) => o.text === text);
-    if (i === -1) return;
+    if (i === -1) return typeof text === "string" && this.replaced.delete(text);
     this.items.splice(i, 1);
     this.changed();
+    return true;
   }
 
   /** Drops everything waiting (the server would refuse it now). */
