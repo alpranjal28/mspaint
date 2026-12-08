@@ -451,14 +451,43 @@ minutes."
 
 ## WebSocket protocol (`apps/ws-backend`)
 
-The server's code, in `src/`: `index.ts` (connecting, `subscribe`,
-`unsubscribe`, and passing every other message on), `rooms.ts` (who's
-connected where, presenters, and the send helpers), `relay.ts` (messages
-relayed and never stored: cursors, presence, views, presenting, lasers,
-`image-ready`), `shapes.ts` (`chat`: shape writes), `comments.ts`,
-`membership.ts` (the 2s membership sync), `heartbeat.ts` and `limits.ts`
-(rate limits, size caps). A new message type goes in the module it belongs
-to, and gets one line in `index.ts`.
+The server's code, in `src/`: `session.ts` (one connection: the token,
+`subscribe`, `unsubscribe`, passing every other message on, and the cleanup
+when it closes), `rooms.ts` (who's connected where, presenters, and the send
+helpers), `relay.ts` (messages relayed and never stored: cursors, presence,
+views, presenting, lasers, `image-ready`, `follow`), `shapes.ts` (`chat`:
+shape writes), `comments.ts`, `membership.ts` (the 2s membership sync),
+`heartbeat.ts` and `limits.ts` (rate limits, size caps). A new message type
+goes in the module it belongs to, and gets one line in `session.ts`.
+
+**Two servers, one room logic.** The modules above never touch a socket
+library: they use `Sock` (`socket.ts`): `send`, `close`, `open`, and room
+broadcasts (`join`, `leave`, `publish`). Two entries provide it:
+
+- `index.ts`: Node with the `ws` library, what `pnpm dev` and production
+  run. A room broadcast is a loop over the room's sockets; `heartbeat.ts`
+  pings and drops dead ones.
+- `bun.ts`: Bun's own WebSocket server (`pnpm --filter ws-backend
+  start:bun`; `dev:bun` reloads on changes). A room is a Bun topic, so one
+  `publish` reaches the whole room natively; Bun's `idleTimeout` with
+  `sendPings` does the heartbeat's job. It runs the TypeScript as is.
+  `tsconfig.bun.json` type-checks it (`check-types`); the Node build leaves
+  it out.
+
+Send to a room with `toRoom`/`toRoomRaw` (everyone, the sender included) or
+`relayToRoom` (everyone else), never with a loop of your own: on Bun those
+are one native publish. Both servers take `WS_PORT` (default 8080). The
+whole e2e suite passes on either.
+
+**Load test:** `node bench/run.mjs` in `apps/ws-backend`, with the dev
+stack up (it needs the HTTP API and Postgres). It starts each server
+variant on port 8090 in turn, connects `--rooms` × `--per-room` clients
+from `--workers` processes, and measures cursor relay latency (at 10, 25
+and 50 updates per second per client), draw confirmation latency, and the
+server's CPU and memory. Its accounts are test accounts: run the e2e
+suite (or its teardown) afterwards to delete them. Results go to
+`.bench/` (git-ignored). To compare with an older version, build it and
+copy its `dist` to `.bench/baseline`.
 
 - **Connecting:** `ws://localhost:8080?token=<access JWT>`. An invalid or
   missing token closes the connection immediately.

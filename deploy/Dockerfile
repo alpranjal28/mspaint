@@ -41,12 +41,18 @@ USER node
 EXPOSE 3030
 CMD ["node", "dist/index.js"]
 
+# The live server runs on Bun (src/bun.ts): about half the memory of the
+# Node build under load, and it gives memory back when rooms empty (see the
+# load test in docs/conventions.md). Bun runs the TypeScript as is. To go
+# back to Node, use CMD ["node", "dist/index.js"]: it's still built above.
+FROM oven/bun:1.4.5-slim AS bun
 FROM build AS ws
+COPY --from=bun /usr/local/bin/bun /usr/local/bin/bun
 ENV NODE_ENV=production
 WORKDIR /app/apps/ws-backend
 USER node
 EXPOSE 8080
-CMD ["node", "dist/index.js"]
+CMD ["bun", "src/bun.ts"]
 
 FROM build AS web
 ENV NODE_ENV=production

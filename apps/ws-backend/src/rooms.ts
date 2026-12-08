@@ -1,4 +1,4 @@
-import WebSocket from "ws";
+import { publishToRoom, type Sock } from "./socket.js";
 import type { Role } from "@repo/db-config";
 import type { Bucket } from "./limits.js";
 
@@ -27,7 +27,7 @@ export type Connection = {
 
 /** A message's sender, as the handlers see it. */
 export type Client = {
-  ws: WebSocket;
+  ws: Sock;
   connection: Connection;
   userId: string;
   /** Logs (once) that a message was dropped by a rate limit. */
@@ -35,14 +35,14 @@ export type Client = {
 };
 
 // Efficient room/user management
-export const roomMap = new Map<number, Set<WebSocket>>();
-export const userMap = new Map<WebSocket, Connection>();
+export const roomMap = new Map<number, Set<Sock>>();
+export const userMap = new Map<Sock, Connection>();
 
 /** What part of the canvas a client is looking at. Relayed, never stored. */
 export type Viewport = { x: number; y: number; scale: number; width: number; height: number };
 
 /** Who is in a room, for the presence list: everyone but `except`. */
-export function presenceOf(roomId: number, except?: WebSocket) {
+export function presenceOf(roomId: number, except?: Sock) {
   return [...(roomMap.get(roomId) ?? [])]
     .filter((ws) => ws !== except)
     .map((ws) => userMap.get(ws))
@@ -55,7 +55,7 @@ export function presenceOf(roomId: number, except?: WebSocket) {
     }));
 }
 
-export function announceJoin(ws: WebSocket, roomId: number) {
+export function announceJoin(ws: Sock, roomId: number) {
   const u = userMap.get(ws);
   if (!u) return;
   relayToRoom(roomId, ws, { type: "presence-join", connId: u.connId, userId: u.userId, username: u.username });
@@ -67,10 +67,10 @@ export function announceJoin(ws: WebSocket, roomId: number) {
 // `audience`: whether each other connection is following along (true) or has
 // stepped out (false), as each last said ("watching"). Kept for the
 // presentation, so moving to another frame keeps it.
-export const presenters = new Map<number, { ws: WebSocket; frameId: string; audience: Map<WebSocket, boolean> }>();
+export const presenters = new Map<number, { ws: Sock; frameId: string; audience: Map<Sock, boolean> }>();
 
 /** The room's presenter, as `ws` should hear it (`self`: it's them). */
-export function presenterFor(roomId: number, ws: WebSocket) {
+export function presenterFor(roomId: number, ws: Sock) {
   const p = presenters.get(roomId);
   const u = p && userMap.get(p.ws);
   return {
@@ -122,7 +122,7 @@ export function sendFollowers(roomId: number, leader: string) {
 }
 
 /** `ws` now follows `leader` in the room (null: nobody). Tells those it changes for. */
-export function setFollows(ws: WebSocket, roomId: number, leader: string | null) {
+export function setFollows(ws: Sock, roomId: number, leader: string | null) {
   const u = userMap.get(ws);
   if (!u) return;
   const before = u.follows.get(roomId) ?? null;
@@ -141,27 +141,30 @@ export function announcePresenter(roomId: number) {
 }
 
 // Send to everyone in a room except the sender. Nothing here is persisted.
-export function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
-  const data = JSON.stringify(payload);
+export function relayToRoom(roomId: number, sender: Sock, payload: object) {
+  sender.publish(roomId, JSON.stringify(payload));
+}
+
+/** Sends `data` to each open socket in the room but `except`: the plain loop. */
+export function sendEach(roomId: number, data: string, except?: Sock) {
   roomMap.get(roomId)?.forEach((client) => {
-    if (client !== sender && client.readyState === WebSocket.OPEN) {
-      client.send(data);
-    }
+    if (client !== except && client.open) client.send(data);
   });
 }
 
-export function send(ws: WebSocket, payload: object) {
-  if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(payload));
+export function send(ws: Sock, payload: object) {
+  if (ws.open) ws.send(JSON.stringify(payload));
 }
 
 // Connections sitting on the "waiting for the owner" screen, per room.
-export const waitingMap = new Map<number, Set<WebSocket>>();
+export const waitingMap = new Map<number, Set<Sock>>();
 
-export function admit(ws: WebSocket, roomId: number, role: Role) {
+export function admit(ws: Sock, roomId: number, role: Role) {
   const user = userMap.get(ws);
   if (!user) return;
   if (!roomMap.has(roomId)) roomMap.set(roomId, new Set());
   roomMap.get(roomId)!.add(ws);
+  ws.join(roomId);
   user.rooms.add(roomId);
   user.roles.set(roomId, role);
   send(ws, { type: "subscribed", roomId, role });
@@ -177,14 +180,22 @@ export const lastRequestsSent = new Map<number, string>();
 
 /** To everyone in the room, the sender included (that's their confirmation). */
 export function toRoom(roomId: number, payload: object) {
-  const data = JSON.stringify(payload);
-  roomMap.get(roomId)?.forEach((client) => {
-    if (client.readyState === WebSocket.OPEN) client.send(data);
-  });
+  toRoomRaw(roomId, JSON.stringify(payload));
+}
+
+/** `toRoom` for text already serialized: one string for everyone. */
+export function toRoomRaw(roomId: number, data: string) {
+  publishToRoom(roomId, data, () => sendEach(roomId, data));
+}
+
+/** Out of the room's list and its broadcasts (after announceLeave). */
+export function removeFromRoom(ws: Sock, roomId: number) {
+  roomMap.get(roomId)?.delete(ws);
+  ws.leave(roomId);
 }
 
 /** This connection left the room: its cursor and presence go. */
-export function announceLeave(ws: WebSocket, roomId: number) {
+export function announceLeave(ws: Sock, roomId: number) {
   const user = userMap.get(ws);
   if (!user) return;
   relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });

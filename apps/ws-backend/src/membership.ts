@@ -1,5 +1,5 @@
 import { membersOf, prismaClient, roleOf, type Role } from "@repo/db-config";
-import { admit, announceLeave, lastRequestsSent, roomMap, send, userMap, waitingMap } from "./rooms.js";
+import { admit, announceLeave, lastRequestsSent, removeFromRoom, roomMap, send, userMap, waitingMap } from "./rooms.js";
 
 // --- Membership sync ---
 // The HTTP API records approvals, denials and removals in the database. Every
@@ -48,7 +48,7 @@ async function syncMemberships() {
       const user = userMap.get(ws);
       if (!user || approved.has(user.userId)) continue;
       announceLeave(ws, roomId);
-      roomMap.get(roomId)?.delete(ws);
+      removeFromRoom(ws, roomId);
       user.rooms.delete(roomId);
       send(ws, { type: "access-revoked", roomId });
       ws.close(4003, "access revoked");

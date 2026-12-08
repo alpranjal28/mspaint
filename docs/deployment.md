@@ -17,9 +17,15 @@ sending the cookie, so sessions end every time the access token expires.
 Run **exactly one** `http` and one `ws` container. Rate-limit counters and
 live room state are in memory, per process.
 
+The live server runs on **Bun** for its memory: in the load test (600
+people in rooms of 10) it held about 105 MB where Node grew to 250 MB, and
+went back to about 100 MB when everyone left, where Node stayed at 240 MB.
+On a small VM that's room for Postgres. The Node build is still made; to
+switch back, set the `ws` target's `CMD` to `["node", "dist/index.js"]`.
+
 | File | What |
 | --- | --- |
-| `deploy/Dockerfile` | One monorepo build; `migrate`, `http`, `ws` and `web` are targets on top of it and share its layers |
+| `deploy/Dockerfile` | One monorepo build; `migrate`, `http`, `ws` and `web` are targets on top of it and share its layers. `ws` runs on Bun (`src/bun.ts`, the binary copied in from `oven/bun`); the rest on Node |
 | `deploy/docker-compose.yml` | The stack. Only Caddy publishes ports (80, 443). |
 | `deploy/Caddyfile` | HTTPS, routing, security headers |
 | `deploy/.env.example` | The three settings: `DOMAIN`, `JWT_SECRET`, `POSTGRES_PASSWORD` |

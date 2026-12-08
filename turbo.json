@@ -6,6 +6,7 @@
     "DATABASE_URL",
     "CORS_ORIGINS",
     "PORT",
+    "WS_PORT",
     "NODE_ENV",
     "TRUST_PROXY",
     "NEXT_PUBLIC_HTTP_BACKEND_URL",

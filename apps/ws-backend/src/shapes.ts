@@ -1,6 +1,5 @@
-import WebSocket from "ws";
 import { prismaClient } from "@repo/db-config";
-import { roomMap, type Client } from "./rooms.js";
+import { toRoomRaw, type Client } from "./rooms.js";
 
 // --- Shape writes: stored, then sent to the whole room (the sender too) ---
 
@@ -58,18 +57,7 @@ export async function handleChat({ ws, connection, userId, dropped }: Client, pa
       console.log("Moved shape", shapeId, "in room", roomId);
     }, 80);
     // Broadcast move to all room members
-    roomMap.get(roomId)?.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(
-          JSON.stringify({
-            type: "broadcasted",
-            message: latestMoveMessages[shapeId],
-            roomId,
-            userId,
-          })
-        );
-      }
-    });
+    toRoomRaw(roomId, JSON.stringify({ type: "broadcasted", message: latestMoveMessages[shapeId], roomId, userId }));
     return;
   }
   if (action === "draw" && shapeId) {
@@ -82,9 +70,7 @@ export async function handleChat({ ws, connection, userId, dropped }: Client, pa
       select: { id: true },
     });
     if (known) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(JSON.stringify({ type: "broadcasted", message: messageContent, roomId, userId }));
-      }
+      if (ws.open) ws.send(JSON.stringify({ type: "broadcasted", message: messageContent, roomId, userId }));
       return;
     }
     await prismaClient.chat.create({
@@ -97,18 +83,7 @@ export async function handleChat({ ws, connection, userId, dropped }: Client, pa
       },
     });
     // Broadcast draw to all room members
-    roomMap.get(roomId)?.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(
-          JSON.stringify({
-            type: "broadcasted",
-            message: messageContent,
-            roomId,
-            userId,
-          })
-        );
-      }
-    });
+    toRoomRaw(roomId, JSON.stringify({ type: "broadcasted", message: messageContent, roomId, userId }));
     return;
   }
   if (action === "erase" && shapeId) {
@@ -117,18 +92,7 @@ export async function handleChat({ ws, connection, userId, dropped }: Client, pa
       data: { erased: true },
     });
     // Broadcast erase to all room members
-    roomMap.get(roomId)?.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) {
-        client.send(
-          JSON.stringify({
-            type: "broadcasted",
-            message: messageContent,
-            roomId,
-            userId,
-          })
-        );
-      }
-    });
+    toRoomRaw(roomId, JSON.stringify({ type: "broadcasted", message: messageContent, roomId, userId }));
     return;
   }
   if (action === "un-erase" && shapeId) {
@@ -172,9 +136,7 @@ export async function handleChat({ ws, connection, userId, dropped }: Client, pa
       roomId,
       userId,
     });
-    roomMap.get(roomId)?.forEach((client) => {
-      if (client.readyState === WebSocket.OPEN) client.send(out);
-    });
+    toRoomRaw(roomId, out);
     return;
   }
   // Anything else (no shape id, unknown action) is dropped: storing it
