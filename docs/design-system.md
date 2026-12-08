@@ -239,6 +239,28 @@ Duplicating shapes together with a connector attaches the copy to the copies.
 - Pencil, highlighter, eraser, laser and hand stay active either way,
   because they're used in long runs.
 
+### Action bar
+
+Bottom right on desktop, bottom centre on phones. Left to right: To front /
+To back (with a selection), Undo, Redo, Grid, zoom (−, level, +), Fit,
+Re-center, Export, Live.
+
+- It must fit a 360px phone without scrolling. Below `md` the labels hide,
+  spacing tightens, and Grid and Re-center are left out (Fit and the 100%
+  reset cover Re-center). With a selection it scrolls sideways rather than
+  run off-screen. Check the width before adding a button.
+- Keep the zoom buttons on small screens too: not everyone knows to pinch,
+  and Fit has no gesture.
+
+### Touch
+
+- One finger acts as the mouse, with whatever tool is active.
+- Two fingers pinch-zoom and pan together, following the fingers directly
+  (no easing), with the point between them staying put.
+- A second finger cancels what the first one started: a stroke or shape in
+  progress is dropped, not saved. After a pinch, the finger left on the screen
+  does nothing until every finger lifts.
+
 ### Snapping and guides
 
 - **The grid is the background dots.** They pan and zoom with the canvas,
@@ -359,6 +381,10 @@ active tool.
 | `Ctrl/⌘+D` | Duplicate |
 | `Ctrl/⌘+]` / `Ctrl/⌘+[` | Bring selection to front / send to back |
 | `Ctrl/⌘+'` | Toggle snap to grid |
+| `+` / `-` | Zoom in / out (100% → 125% → 150% → 200% …; `Ctrl` is left to the browser's page zoom) |
+| `Shift+1` | Zoom to fit everything (never past 100%) |
+| `Shift+0` | Zoom to 100% (also: click the zoom level) |
+| `Ctrl/⌘+wheel`, or pinch | Zoom at the pointer / between the fingers |
 | Hold `Alt` while drawing, moving or resizing | Don't snap |
 | `Delete` / `Backspace` | Delete selection |
 | `Esc` | Clear selection / cancel; finishes text while typing |

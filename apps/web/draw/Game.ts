@@ -50,6 +50,11 @@ const LABEL_PAD = 8;
 type Box = { x: number; y: number; w: number; h: number };
 type Labelled = { label?: string };
 const canHaveLabel = (s: Shapes) => s.type === "rect" || s.type === "ellipse";
+// Zoom: limits, the levels the +/- buttons step through, and Fit's margin.
+const MIN_SCALE = 0.1;
+const MAX_SCALE = 5;
+const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5];
+const FIT_MARGIN = 80; // screen px around the drawing
 // Export: margin around the drawing, pixel density, and a size cap.
 const EXPORT_PADDING = 32;
 const EXPORT_SCALE = 2;
@@ -465,6 +470,9 @@ export class Game {
       passive: false,
     });
     this.canvas.addEventListener("touchend", this.onTouchEnd, {
+      passive: false,
+    });
+    this.canvas.addEventListener("touchcancel", this.onTouchEnd, {
       passive: false,
     });
   }
@@ -2004,7 +2012,7 @@ export class Game {
     if (e.ctrlKey) {
       const delta = e.deltaY > 0 ? 0.95 : 1.05;
       const newScale = this.target.scale * delta;
-      this.target.scale = Math.min(Math.max(newScale, 0.1), 5);
+      this.target.scale = Math.min(Math.max(newScale, MIN_SCALE), MAX_SCALE);
       const mouseX = e.clientX - this.canvas.getBoundingClientRect().left;
       const mouseY = e.clientY - this.canvas.getBoundingClientRect().top;
       const prevWorldX = (mouseX - this.current.x) / this.current.scale;
@@ -2484,6 +2492,7 @@ export class Game {
   }
 
   private lastSelectionCount = 0;
+  private lastZoom = 100;
   /** Moves received for shapes not on the canvas yet (see un-erase). */
   private pendingMoves = new Map<string, Payload>();
 
@@ -2598,6 +2607,12 @@ export class Game {
     this.tempShapes.sort((a, b) => this.zOf(a) - this.zOf(b));
     // Connectors follow their shapes, however those shapes changed.
     this.resolveAllConnectors();
+    // The level being zoomed to (not every animation frame), as a percentage.
+    const zoom = Math.round(this.target.scale * 100);
+    if (zoom !== this.lastZoom) {
+      this.lastZoom = zoom;
+      this.onRoomEvent?.({ type: "zoom", percent: zoom });
+    }
     const count = this.selection.selectedShapes.length;
     if (count !== this.lastSelectionCount) {
       this.lastSelectionCount = count;
@@ -2954,17 +2969,10 @@ export class Game {
     const shapes = this.tempShapes.filter(
       (s) => (!picked.size || picked.has(s.id)) && (s.function === "draw" || s.function === "move")
     );
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    for (const s of shapes) {
-      const b = this.getShapeBoundingBox(s);
-      if (!b) continue;
-      const half = this.drawnWidth(s) / 2;
-      minX = Math.min(minX, b.minX - half);
-      minY = Math.min(minY, b.minY - half);
-      maxX = Math.max(maxX, b.maxX + half);
-      maxY = Math.max(maxY, b.maxY + half);
-    }
-    if (!Number.isFinite(minX)) return Promise.resolve(null);
+    const bounds = this.contentBounds(shapes);
+    if (!bounds) return Promise.resolve(null);
+    let { minX, minY } = bounds;
+    const { maxX, maxY } = bounds;
     minX -= EXPORT_PADDING;
     minY -= EXPORT_PADDING;
     const w = maxX + EXPORT_PADDING - minX;
@@ -3629,7 +3637,70 @@ export class Game {
     this.canvas.removeEventListener("touchstart", this.onTouchStart);
     this.canvas.removeEventListener("touchmove", this.onTouchMove);
     this.canvas.removeEventListener("touchend", this.onTouchEnd);
+    this.canvas.removeEventListener("touchcancel", this.onTouchEnd);
     this.commitTextEditor(); // don't lose text typed right before leaving
+  }
+
+  // --- Zoom ---
+
+  /** Zooms to `scale`, keeping the world point under `at` (screen px) still. */
+  private zoomTo(scale: number, at?: Point) {
+    const s = Math.min(Math.max(scale, MIN_SCALE), MAX_SCALE);
+    const p = at ?? { x: this.canvas.width / 2, y: this.canvas.height / 2 };
+    const worldX = (p.x - this.target.x) / this.target.scale;
+    const worldY = (p.y - this.target.y) / this.target.scale;
+    this.target.scale = s;
+    this.target.x = p.x - worldX * s;
+    this.target.y = p.y - worldY * s;
+    this.animate();
+  }
+
+  public zoomIn(): void {
+    const next = ZOOM_STEPS.find((s) => s > this.target.scale + 0.001);
+    this.zoomTo(next ?? MAX_SCALE);
+  }
+
+  public zoomOut(): void {
+    const prev = [...ZOOM_STEPS].reverse().find((s) => s < this.target.scale - 0.001);
+    this.zoomTo(prev ?? MIN_SCALE);
+  }
+
+  /** Back to 100%, around the middle of the screen. */
+  public resetZoom(): void {
+    this.zoomTo(1);
+  }
+
+  /** Frames every shape, never zooming in past 100%. Empty board: re-center. */
+  public zoomToFit(): void {
+    const b = this.contentBounds(this.tempShapes);
+    if (!b) return this.recenterCanvas();
+    const w = Math.max(b.maxX - b.minX, 1);
+    const h = Math.max(b.maxY - b.minY, 1);
+    const scale = Math.min(
+      Math.max(this.canvas.width - 2 * FIT_MARGIN, 1) / w,
+      Math.max(this.canvas.height - 2 * FIT_MARGIN, 1) / h,
+      1
+    );
+    this.target.scale = Math.max(scale, MIN_SCALE);
+    this.target.x = this.canvas.width / 2 - ((b.minX + b.maxX) / 2) * this.target.scale;
+    this.target.y = this.canvas.height / 2 - ((b.minY + b.maxY) / 2) * this.target.scale;
+    this.animate();
+  }
+
+  /** Bounds of the given shapes in world units, strokes included. */
+  private contentBounds(shapes: Payload[]) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const s of shapes) {
+      if (s.function !== "draw" && s.function !== "move") continue;
+      const b = this.getShapeBoundingBox(s);
+      if (!b) continue;
+      const half = this.drawnWidth(s) / 2;
+      minX = Math.min(minX, b.minX - half);
+      minY = Math.min(minY, b.minY - half);
+      maxX = Math.max(maxX, b.maxX + half);
+      maxY = Math.max(maxY, b.maxY + half);
+    }
+    return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
   }
 
   public recenterCanvas() {
@@ -3639,46 +3710,112 @@ export class Game {
     this.animate();
   }
 
+  // --- Touch ---
+  // One finger acts as the mouse. Two fingers pinch-zoom and pan, and cancel
+  // whatever the first finger had started (a stroke or shape isn't kept).
+
+  /** Set while two fingers are down: their spread and midpoint last frame. */
+  private pinch: { dist: number; mid: Point } | null = null;
+  /** After a pinch, ignore the fingers left until all of them lift. */
+  private touchesSpent = false;
+  /** The single finger that's acting as the mouse, if any. */
+  private touchMouse: Point | null = null;
+
+  private touchMouseEvent(type: string, p: Point) {
+    this.canvas.dispatchEvent(
+      new MouseEvent(type, { clientX: p.x, clientY: p.y, button: 0, bubbles: true, cancelable: true })
+    );
+  }
+
+  /** Spread and midpoint (canvas px) of the first two touches. */
+  private pinchOf(e: TouchEvent): { dist: number; mid: Point } | null {
+    const a = e.touches[0];
+    const b = e.touches[1];
+    if (!a || !b) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      dist: Math.max(Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), 1),
+      mid: {
+        x: (a.clientX + b.clientX) / 2 - rect.left,
+        y: (a.clientY + b.clientY) / 2 - rect.top,
+      },
+    };
+  }
+
+  /** A second finger landed: drop what the first one started. */
+  private cancelTouchGesture() {
+    const at = this.touchMouse;
+    this.touchMouse = null;
+    if (!at) return;
+    if (this.drawing.active) {
+      this.drawing.active = false;
+      this.pencilPoints = [];
+      this.guides = [];
+      this.bindHints = [];
+      this.onStopInteracting();
+    } else if (this.eraserState.active) {
+      this.eraserState.active = false;
+      this.eraserState.shapesToErase.clear();
+      this.onStopInteracting();
+    } else if (this.laserActive) {
+      this.laserActive = false;
+      this.flushLaser();
+    } else {
+      // Select and Hand: end where the finger is; it has barely moved.
+      this.touchMouseEvent("mouseup", at);
+    }
+    this.render();
+  }
+
   private onTouchStart = (e: TouchEvent) => {
-    if (e.touches.length > 1) return; // Only single touch for now
     e.preventDefault();
+    if (e.touches.length >= 2) {
+      this.cancelTouchGesture();
+      this.pinch = this.pinchOf(e);
+      this.touchesSpent = true;
+      return;
+    }
+    if (this.touchesSpent) return;
     const touch = e.touches[0];
     if (!touch) return;
-    const mouseEvent = new MouseEvent("mousedown", {
-      clientX: touch.clientX,
-      clientY: touch.clientY,
-      button: 0,
-      bubbles: true,
-      cancelable: true,
-    });
-    this.canvas.dispatchEvent(mouseEvent);
+    this.touchMouse = { x: touch.clientX, y: touch.clientY };
+    this.touchMouseEvent("mousedown", this.touchMouse);
   };
 
   private onTouchMove = (e: TouchEvent) => {
-    if (e.touches.length > 1) return;
     e.preventDefault();
+    if (this.pinch) {
+      const next = this.pinchOf(e);
+      if (!next) return;
+      // Keep the world point under the old midpoint under the new one: the
+      // spread changing zooms, the midpoint moving pans. No easing: it
+      // follows the fingers.
+      const scale = Math.min(
+        Math.max(this.target.scale * (next.dist / this.pinch.dist), MIN_SCALE),
+        MAX_SCALE
+      );
+      const worldX = (this.pinch.mid.x - this.target.x) / this.target.scale;
+      const worldY = (this.pinch.mid.y - this.target.y) / this.target.scale;
+      this.target = { scale, x: next.mid.x - worldX * scale, y: next.mid.y - worldY * scale };
+      this.current = { ...this.target };
+      this.pinch = next;
+      this.render();
+      return;
+    }
+    if (this.touchesSpent || !this.touchMouse) return;
     const touch = e.touches[0];
     if (!touch) return;
-    const mouseEvent = new MouseEvent("mousemove", {
-      clientX: touch.clientX,
-      clientY: touch.clientY,
-      button: 0,
-      bubbles: true,
-      cancelable: true,
-    });
-    this.canvas.dispatchEvent(mouseEvent);
+    this.touchMouse = { x: touch.clientX, y: touch.clientY };
+    this.touchMouseEvent("mousemove", this.touchMouse);
   };
 
   private onTouchEnd = (e: TouchEvent) => {
     e.preventDefault();
-    const lastTouch = e.changedTouches[0];
-    const mouseEvent = new MouseEvent("mouseup", {
-      clientX: lastTouch?.clientX || 0,
-      clientY: lastTouch?.clientY || 0,
-      button: 0,
-      bubbles: true,
-      cancelable: true,
-    });
-    this.canvas.dispatchEvent(mouseEvent);
+    if (e.touches.length < 2) this.pinch = null;
+    if (e.touches.length === 0) this.touchesSpent = false;
+    if (!this.touchMouse) return;
+    const lift = e.changedTouches[0];
+    this.touchMouseEvent("mouseup", lift ? { x: lift.clientX, y: lift.clientY } : this.touchMouse);
+    this.touchMouse = null;
   };
 }

@@ -19,6 +19,8 @@ import {
   Redo2,
   BringToFront,
   Download,
+  Plus,
+  Scan,
   SendToBack,
   Square,
   SquareRoundCorner,
@@ -211,6 +213,7 @@ function ActionButton({
   icon: Icon,
   title = label,
   pressed,
+  className = "",
 }: {
   onClick: () => void;
   label: string;
@@ -218,6 +221,7 @@ function ActionButton({
   title?: string;
   /** Set for on/off toggles: shown like an active tool when on. */
   pressed?: boolean;
+  className?: string;
 }) {
   return (
     <button
@@ -226,9 +230,9 @@ function ActionButton({
       title={title}
       aria-label={label}
       aria-pressed={pressed}
-      className={`flex h-10 items-center gap-2 rounded-xl px-3 text-sm font-medium transition-colors ${
+      className={`flex h-10 shrink-0 items-center gap-2 rounded-xl px-2.5 text-sm md:px-3 font-medium transition-colors ${
         pressed ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
-      }`}
+      } ${className}`}
     >
       <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
       <span className="hidden md:inline">{label}</span>
@@ -236,8 +240,50 @@ function ActionButton({
   );
 }
 
+/** −, the zoom level (click: back to 100%), +. */
+function ZoomControls({
+  percent,
+  onZoomIn,
+  onZoomOut,
+  onReset,
+}: {
+  percent: number;
+  onZoomIn: () => void;
+  onZoomOut: () => void;
+  onReset: () => void;
+}) {
+  const iconButton =
+    "grid h-10 w-8 place-items-center rounded-xl md:w-9 text-white/70 transition-colors hover:bg-white/10 hover:text-white";
+  return (
+    <div className="flex shrink-0 items-center" role="group" aria-label="Zoom">
+      <button type="button" onClick={onZoomOut} title="Zoom out (-)" aria-label="Zoom out" aria-keyshortcuts="-" className={iconButton}>
+        <Minus className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      </button>
+      <button
+        type="button"
+        onClick={onReset}
+        title="Reset to 100% (Shift+0)"
+        aria-label={`Zoom ${percent}%. Reset to 100%`}
+        aria-keyshortcuts="Shift+0"
+        className="h-10 min-w-[3rem] rounded-xl px-1 md:min-w-[3.25rem] text-sm font-medium tabular-nums text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+      >
+        {percent}%
+      </button>
+      <button type="button" onClick={onZoomIn} title="Zoom in (+)" aria-label="Zoom in" aria-keyshortcuts="+" className={iconButton}>
+        <Plus className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      </button>
+    </div>
+  );
+}
+
 function Divider({ vertical = false }: { vertical?: boolean }) {
-  return <div className={vertical ? "my-1 h-px w-6 bg-white/15" : "mx-1 h-6 w-px bg-white/15"} />;
+  return (
+    <div
+      className={
+        vertical ? "my-1 h-px w-6 shrink-0 bg-white/15" : "mx-0.5 h-6 w-px shrink-0 bg-white/15 md:mx-1"
+      }
+    />
+  );
 }
 
 type ColorTarget = "stroke" | "fill";
@@ -396,6 +442,7 @@ export default function Canvas({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selectedTool, setSelectedTool] = useState<Tools>(Tools.Hand);
   const [game, setGame] = useState<Game>();
+  const [zoomPercent, setZoomPercent] = useState(100);
   const [isInteracting, setIsInteracting] = useState(false);
   // Only the owner's connection ever receives these.
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
@@ -464,6 +511,23 @@ export default function Canvas({
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
+      // Zoom: + and - (no Ctrl, so the browser's own page zoom still works),
+      // Shift+1 to fit, Shift+0 for 100%.
+      const zoom =
+        e.key === "+" || e.key === "="
+          ? () => gameRef.current?.zoomIn()
+          : e.key === "-" || e.key === "_"
+            ? () => gameRef.current?.zoomOut()
+            : e.shiftKey && e.code === "Digit1"
+              ? () => gameRef.current?.zoomToFit()
+              : e.shiftKey && e.code === "Digit0"
+                ? () => gameRef.current?.resetZoom()
+                : null;
+      if (zoom) {
+        e.preventDefault();
+        zoom();
+        return;
+      }
       if (e.key.toLowerCase() === "q") {
         e.preventDefault();
         toggleLock();
@@ -530,6 +594,8 @@ export default function Canvas({
             setSelectedTool(event.tool as Tools);
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
+          } else if (event.type === "zoom") {
+            setZoomPercent(event.percent as number);
           }
         }
       );
@@ -627,7 +693,10 @@ export default function Canvas({
       <div
         className={`fixed bottom-4 left-1/2 z-20 -translate-x-1/2 transition-opacity duration-200 select-none md:bottom-6 md:left-auto md:right-6 md:translate-x-0 ${fade}`}
       >
-        <div className={PANEL}>
+        {/* On a narrow phone the bar scrolls sideways rather than run off-screen. */}
+        <div
+          className={`${PANEL.replace("gap-1", "gap-0.5 md:gap-1").replace("p-1.5", "p-1 md:p-1.5")} max-w-[calc(100vw-2rem)] overflow-x-auto [scrollbar-width:none]`}
+        >
           {selectionCount > 0 && selectedTool === Tools.Interact && (
             <>
               <ActionButton onClick={() => game?.bringToFront()} label="To front" icon={BringToFront} />
@@ -644,8 +713,28 @@ export default function Canvas({
             title="Snap to grid (Ctrl+'). Hold Alt to snap nothing."
             icon={Grid3x3}
             pressed={gridSnap}
+            className="hidden md:flex"
           />
-          <ActionButton onClick={() => game?.recenterCanvas()} label="Re-center" icon={LocateFixed} />
+          <ZoomControls
+            percent={zoomPercent}
+            onZoomIn={() => game?.zoomIn()}
+            onZoomOut={() => game?.zoomOut()}
+            onReset={() => game?.resetZoom()}
+          />
+          <ActionButton
+            onClick={() => game?.zoomToFit()}
+            label="Fit"
+            title="Zoom to fit everything (Shift+1)"
+            icon={Scan}
+          />
+          <Divider />
+          {/* Phones: Fit and the 100% reset cover it, and space is short. */}
+          <ActionButton
+            onClick={() => game?.recenterCanvas()}
+            label="Re-center"
+            icon={LocateFixed}
+            className="hidden md:flex"
+          />
           <ActionButton
             onClick={exportImage}
             label="Export"
@@ -653,7 +742,7 @@ export default function Canvas({
             icon={Download}
           />
           <Divider />
-          <span className="flex items-center gap-2 px-3 text-xs font-medium text-white/60" title="Live connection">
+          <span className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-white/60 md:px-3" title="Live connection">
             <span className={`h-2 w-2 rounded-full ${socket.readyState === WebSocket.OPEN ? "bg-mint" : "bg-vermilion"}`} />
             <span className="hidden md:inline">Live</span>
           </span>
