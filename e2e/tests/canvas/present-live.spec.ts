@@ -18,6 +18,8 @@ async function open(browser: Browser, user: TestUser, roomId: number, midway = f
 
 const followBar = (page: Page) => page.getByRole("region", { name: "Presentation" });
 const ownBar = (page: Page) => page.getByRole("region", { name: "Presenting" });
+/** The presenter's count of who follows along ("Audience: 2 following · 1 stepped out"). */
+const audience = (page: Page) => ownBar(page).getByRole("button", { name: /^Audience: / });
 /** "Alice is presenting · Follow along", once you've stepped out. */
 const followPill = (page: Page) =>
   page.getByRole("status").filter({ has: page.getByRole("button", { name: "Follow along" }) });
@@ -65,23 +67,39 @@ test("presenting to the room: everyone follows along live, and can step out and 
     await expect(followBar(carolPage).getByRole("status")).toContainText("Three");
   });
 
+  await test.step("Alice sees who's following", async () => {
+    await expect(audience(page)).toHaveAttribute("aria-label", "Audience: 2 following");
+  });
+
   await test.step("Bob steps out (Esc), and can follow along again", async () => {
     await bobPage.keyboard.press("Escape");
     await expect(followBar(bobPage)).toHaveCount(0);
     await expect(followPill(bobPage)).toContainText(`${alice.username} is presenting`);
     await expect(button(bobPage, "Rectangle")).toBeVisible();
+    await expect(audience(page)).toHaveAttribute("aria-label", "Audience: 1 following · 1 stepped out");
+    // Who: Carol follows, Bob stepped out. Esc closes the list, not the presentation.
+    await audience(page).click();
+    const list = page.getByRole("dialog", { name: "Audience" });
+    await expect(list).toContainText(`1 person following${carol.username}`);
+    await expect(list).toContainText(`Stepped out${bob.username}`);
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(ownBar(page)).toBeVisible();
     await page.keyboard.press("ArrowRight");
     await expect(followBar(carolPage).getByRole("status")).toContainText("Two");
     await expect(followBar(bobPage), "out means out").toHaveCount(0);
     await bobPage.getByRole("button", { name: "Follow along" }).click();
     await expect(followBar(bobPage).getByRole("status")).toContainText("Two");
     await expect(followPill(bobPage)).toHaveCount(0);
+    await expect(audience(page)).toHaveAttribute("aria-label", "Audience: 2 following");
   });
 
   await test.step("someone else presents: they take over, Alice follows them", async () => {
     await carolPage.keyboard.press("Escape");
     await button(carolPage, "Present").click();
     await expect(ownBar(carolPage).getByRole("status")).toHaveText("One1 / 3");
+    // Alice and Bob follow Carol now.
+    await expect(audience(carolPage)).toHaveAttribute("aria-label", "Audience: 2 following");
     await expect(ownBar(page)).toHaveCount(0);
     await expect(followBar(page).getByRole("status")).toContainText(`${carol.username} is presenting · One`);
     await expect(followBar(bobPage).getByRole("status")).toContainText(`${carol.username} is presenting · One`);

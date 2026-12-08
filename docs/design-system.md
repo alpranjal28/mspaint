@@ -290,8 +290,11 @@ a one-line hint), Present (when the room has frames), Live.
 - Colours: a person's usual colour (from their user id), unless someone
   already in the room has it; then the next free one. Cursors and avatars
   share the lookup (`colorFor()`), so they always match.
-- Clicking someone follows their view: you see at least everything they see,
-  centred, however different your screens are. A 4px frame in their colour
+- Clicking someone follows their view: their zoom, centred on what they're
+  looking at. On a smaller screen you see the middle of their view, on a
+  bigger one more around it. (Fitting all of it in zoomed smaller screens
+  out, and two people following each other zoomed each other out without
+  end.) Two people may follow each other: they settle on one view. A 4px frame in their colour
   and a "Following Bob · Stop" chip show it's on.
 - Following stops on Stop, `Esc`, clicking them again, any view change of
   your own (wheel, Hand, pinch, zoom buttons, Fit, Re-center), or when they
@@ -487,6 +490,13 @@ look, so the style panel hides for the Frame tool.
   show. Someone else pressing Present takes over, and the old presenter
   follows them. When the presenter stops or leaves, everyone is back on the
   board. Lasers show to everyone, so pointing works for both sides.
+- **Who's following.** The presenter's bar shows, between the arrows and
+  Exit, a Users icon with "N following", and "· N stepped out" in white/50
+  when anyone has (the words hide on narrow screens; the count stays).
+  Clicking it opens a panel above the bar listing both, by name ("Nobody
+  right now." when no one follows). `Esc` or a click elsewhere closes it;
+  `Esc` there doesn't end the presentation. It hides while nobody else is in
+  the room.
 
 ### Comments
 

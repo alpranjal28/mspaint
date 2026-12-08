@@ -62,7 +62,10 @@ export function announceJoin(ws: WebSocket, roomId: number) {
 // --- Presenting: one presenter per room, followed by everyone else ---
 // Who is presenting, and which frame is on show. Held in memory only: it
 // ends when the presenter stops, leaves or drops.
-export const presenters = new Map<number, { ws: WebSocket; frameId: string }>();
+// `audience`: whether each other connection is following along (true) or has
+// stepped out (false), as each last said ("watching"). Kept for the
+// presentation, so moving to another frame keeps it.
+export const presenters = new Map<number, { ws: WebSocket; frameId: string; audience: Map<WebSocket, boolean> }>();
 
 /** The room's presenter, as `ws` should hear it (`self`: it's them). */
 export function presenterFor(roomId: number, ws: WebSocket) {
@@ -73,6 +76,24 @@ export function presenterFor(roomId: number, ws: WebSocket) {
     roomId,
     presenter: p && u ? { connId: u.connId, userId: u.userId, username: u.username, frameId: p.frameId, self: p.ws === ws } : null,
   };
+}
+
+/**
+ * Tells the presenter who's following along and who has stepped out (only
+ * those who've said: someone who just joined answers at once).
+ */
+export function sendAudience(roomId: number) {
+  const p = presenters.get(roomId);
+  if (!p) return;
+  const following: { connId: string; username: string }[] = [];
+  const away: { connId: string; username: string }[] = [];
+  for (const [ws, on] of p.audience) {
+    const u = userMap.get(ws);
+    if (!u || !u.rooms.has(roomId)) continue;
+    (on ? following : away).push({ connId: u.connId, username: u.username });
+  }
+  const byName = (a: { username: string }, b: { username: string }) => a.username.localeCompare(b.username);
+  send(p.ws, { type: "audience", roomId, following: following.sort(byName), away: away.sort(byName) });
 }
 
 /** Tells everyone in the room who's presenting now. */
@@ -131,8 +152,12 @@ export function announceLeave(ws: WebSocket, roomId: number) {
   relayToRoom(roomId, ws, { type: "presence-leave", connId: user.connId });
   user.viewports.delete(roomId);
   // Gone while presenting: the presentation ends for everyone.
-  if (presenters.get(roomId)?.ws === ws) {
+  const p = presenters.get(roomId);
+  if (p?.ws === ws) {
     presenters.delete(roomId);
     announcePresenter(roomId);
+  } else if (p?.audience.delete(ws)) {
+    // One fewer in the audience.
+    sendAudience(roomId);
   }
 }

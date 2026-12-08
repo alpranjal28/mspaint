@@ -1,10 +1,19 @@
 import { ID_MAX } from "./limits.js";
-import { announcePresenter, presenceOf, presenterFor, presenters, relayToRoom, send, type Client } from "./rooms.js";
+import {
+  announcePresenter,
+  presenceOf,
+  presenterFor,
+  presenters,
+  relayToRoom,
+  send,
+  sendAudience,
+  type Client,
+} from "./rooms.js";
 
 // Messages relayed to the room as they come, never stored.
 
 /** The message types handleRelayed() takes. */
-export const RELAYED = new Set(["cursor", "cursor-leave", "presence-request", "viewport", "present", "image-ready", "laser"]);
+export const RELAYED = new Set(["cursor", "cursor-leave", "presence-request", "viewport", "present", "image-ready", "laser", "watching"]);
 
 export function handleRelayed({ ws, connection, userId }: Client, parsedData: any) {
   // --- Live cursors: relayed only, never stored ---
@@ -67,14 +76,36 @@ export function handleRelayed({ ws, connection, userId }: Client, parsedData: an
     const roomId = Number(parsedData.roomId);
     if (!connection.rooms.has(roomId)) return;
     const frameId = parsedData.frameId;
+    let started = false;
     if (frameId === null) {
       if (presenters.get(roomId)?.ws !== ws) return;
       presenters.delete(roomId);
     } else {
       if (typeof frameId !== "string" || !frameId || frameId.length > ID_MAX) return;
-      presenters.set(roomId, { ws, frameId });
+      const current = presenters.get(roomId);
+      if (current?.ws === ws) current.frameId = frameId;
+      else {
+        presenters.set(roomId, { ws, frameId, audience: new Map() });
+        started = true;
+      }
     }
     announcePresenter(roomId);
+    // A new presentation starts with nobody's answer yet: they come as
+    // everyone hears about it.
+    if (started) sendAudience(roomId);
+    return;
+  }
+
+  // --- Following a presentation, or stepped out: told to the presenter ---
+  // Every other connection says so when a presentation starts (or reaches
+  // it) and when that changes. Only the presenter hears it ("audience").
+  if (parsedData.type === "watching") {
+    const roomId = Number(parsedData.roomId);
+    if (!connection.rooms.has(roomId) || typeof parsedData.on !== "boolean") return;
+    const p = presenters.get(roomId);
+    if (!p || p.ws === ws || p.audience.get(ws) === parsedData.on) return;
+    p.audience.set(ws, parsedData.on);
+    sendAudience(roomId);
     return;
   }
 

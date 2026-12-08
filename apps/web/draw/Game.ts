@@ -169,6 +169,8 @@ export class Game {
    * they move. On when they start; Esc steps out, followPresentation() back in.
    */
   private watching = false;
+  /** What we last told the room about following roomPresenter ("connId:on"), so it's said once. */
+  private lastWatchingSent = "";
   private lastFramesKey = "";
   /** Shapes inside a frame being dragged: they move along, then leave the selection. */
   private carried: Payload[] = [];
@@ -405,19 +407,20 @@ export class Game {
     this.emitPresence();
   }
 
-  /** Shows all of what `v` shows, centred, however big this screen is. */
+  /**
+   * Shows what `v` shows: the same zoom, centred on the same point. A smaller
+   * screen sees its middle; a bigger one sees more around it. (Fitting all of
+   * it in would zoom out on a smaller screen, and two people following each
+   * other would zoom each other out, round after round.)
+   */
   private showView(v: Viewport) {
-    const left = -v.x / v.scale;
-    const top = -v.y / v.scale;
-    const w = v.width / v.scale;
-    const h = v.height / v.scale;
-    const scale = Math.min(
-      Math.max(Math.min(this.canvas.width / w, this.canvas.height / h), MIN_SCALE),
-      MAX_SCALE
-    );
+    const scale = Math.min(Math.max(v.scale, MIN_SCALE), MAX_SCALE);
+    // The world point at the middle of their screen.
+    const cx = (v.width / 2 - v.x) / v.scale;
+    const cy = (v.height / 2 - v.y) / v.scale;
     this.target.scale = scale;
-    this.target.x = this.canvas.width / 2 - (left + w / 2) * scale;
-    this.target.y = this.canvas.height / 2 - (top + h / 2) * scale;
+    this.target.x = this.canvas.width / 2 - cx * scale;
+    this.target.y = this.canvas.height / 2 - cy * scale;
     this.animate();
   }
 
@@ -459,6 +462,11 @@ export class Game {
         this.onRoomEvent?.(data);
       } else if (data.type === "presenter") {
         this.onPresenter(data.presenter ?? null);
+      } else if (data.type === "audience") {
+        // We're presenting: who follows along, and who stepped out.
+        if (this.presenting && !this.watching) {
+          this.onRoomEvent?.({ type: "audience", following: data.following ?? [], away: data.away ?? [] });
+        }
       } else if (data.type === "image-ready" && typeof data.imageId === "string") {
         // Someone's upload landed: show it if we were waiting for it.
         this.images.arrived(data.imageId);
@@ -780,6 +788,13 @@ export class Game {
   }
 
   private emitPresenter() {
+    // The presenter sees who follows along: say so when it changes.
+    const p = this.roomPresenter;
+    const key = p ? `${p.connId}:${this.watching}` : "";
+    if (p && key !== this.lastWatchingSent) {
+      this.sendRaw({ type: "watching", roomId: this.roomId, on: this.watching });
+    }
+    this.lastWatchingSent = key;
     this.onRoomEvent?.({
       type: "presenter",
       presenter: this.roomPresenter && { connId: this.roomPresenter.connId, username: this.roomPresenter.username },
@@ -2774,7 +2789,9 @@ export class Game {
    * board, which may have changed while we were away.
    */
   private async rejoined() {
-    // Our old connection is gone for everyone; so are theirs, to us.
+    // Our old connection is gone for everyone; so are theirs, to us. The
+    // presenter knows nothing of the new one: say again if we follow.
+    this.lastWatchingSent = "";
     this.peers.clear();
     this.cursors.clear();
     this.following = null;
@@ -3642,6 +3659,10 @@ export class Game {
   // --- Keyboard Events ---
   // Tool keys (V, R, ...) live in the React toolbar, which owns the active tool.
   private onKeyDown = (e: KeyboardEvent) => {
+    // Already handled by the page (Esc closing a menu or list): React
+    // listens on the document too, before this, so stopPropagation can't
+    // keep it from here.
+    if (e.defaultPrevented) return;
     const target = e.target as HTMLElement | null;
     if (
       target &&

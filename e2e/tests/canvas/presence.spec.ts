@@ -91,3 +91,35 @@ test("presence: who's here, and following someone's view", async ({ page, browse
   expect(errors).toEqual([]);
   expect(bobErrors).toEqual([]);
 });
+
+test("following keeps their zoom on any screen size, and two people can follow each other", async ({ page, browser }) => {
+  const { user: alice, room } = await newCanvas(page); // 1200 x 760
+  const carol: TestUser = await signup("Carol");
+  await req("POST", "/room/join", carol.token, { code: room.shareCode });
+  await req("POST", `/room/${room.id}/requests/${carol.userId}/approve`, alice.token);
+  // A bigger screen than Alice's.
+  const carolContext = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+  await signInContext(carolContext, carol);
+  const carolPage = await carolContext.newPage();
+  await gotoCanvas(carolPage, room.id);
+  await expect(page.getByRole("button", { name: "Follow Carol" })).toBeVisible();
+
+  await test.step("a smaller screen following a bigger one keeps its zoom (fitting it all would be 75%)", async () => {
+    await carolPage.keyboard.press("+"); // 125%
+    await expect.poll(() => zoomShown(carolPage)).toBe(125);
+    await carolPage.keyboard.press("+"); // 150%
+    await expect.poll(() => zoomShown(carolPage)).toBe(150);
+    await page.getByRole("button", { name: "Follow Carol" }).click();
+    await expect.poll(() => zoomShown(page)).toBe(150);
+  });
+
+  await test.step("following each other settles on one view instead of zooming out", async () => {
+    await carolPage.getByRole("button", { name: `Follow ${alice.username}` }).click();
+    await expect(following(carolPage)).toBeVisible();
+    await sleep(2_000); // several rounds of views sent back and forth
+    expect(await zoomShown(page)).toBe(150);
+    expect(await zoomShown(carolPage)).toBe(150);
+    await expect(following(page)).toBeVisible();
+  });
+  await carolContext.close();
+});

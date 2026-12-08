@@ -41,7 +41,7 @@ import {
 import { NoteColorPanel, PALETTE, StylePanel, WIDTHS } from "./canvas/StylePanel";
 import { LockButton, ToolButton, ToolGroup } from "./canvas/Toolbar";
 import { ExportChooser } from "./canvas/ExportChooser";
-import { PresentBar, type PresentState } from "./canvas/PresentBar";
+import { type Audience, PresentBar, type PresentState } from "./canvas/PresentBar";
 import { ActionButton, Divider, ZoomControls } from "./canvas/controls";
 import { PresenceList, type PresenceUser } from "./canvas/PresenceList";
 import { PANEL, TOOLBAR } from "./canvas/styles";
@@ -123,6 +123,8 @@ export default function Canvas({
     return () => clearTimeout(t);
   }, [uploads.error]);
   // Someone else presenting to the room, and whether we're following along.
+  /** Presenting: who's following along (from the server). */
+  const [audience, setAudience] = useState<Audience | null>(null);
   const [roomPresenter, setRoomPresenter] = useState<{ username: string; watching: boolean } | null>(null);
 
   // --- Comments ---
@@ -376,7 +378,11 @@ export default function Canvas({
             setMissingShapes(new Set(event.shapeIds as string[]));
           } else if (event.type === "frames") {
             setFrameCount((event.frames as unknown[]).length);
+          } else if (event.type === "audience") {
+            setAudience({ following: event.following as Audience["following"], away: event.away as Audience["away"] });
           } else if (event.type === "present") {
+            // Not presenting ourselves (stopped, or following someone): no audience.
+            if (!event.frameId || event.by) setAudience(null);
             setPresenting(
               event.frameId
                 ? {
@@ -798,6 +804,7 @@ export default function Canvas({
       {presenting && (
         <PresentBar
           state={presenting}
+          audience={presenting.by ? null : audience}
           onPrev={() => game?.presentStep(-1)}
           onNext={() => game?.presentStep(1)}
           onExit={() => (presenting.by ? game?.followPresentation(false) : game?.present(null))}
