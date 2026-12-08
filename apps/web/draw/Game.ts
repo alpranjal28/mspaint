@@ -2648,7 +2648,8 @@ export class Game {
         if (!last || Math.hypot(pos.x - last.x, pos.y - last.y) >= min)
           this.pencilPoints.push({ x: pos.x, y: pos.y });
       }
-      this.render();
+      // The frame loop runs while drawing: it draws the stroke so far.
+      this.animate();
     }
   };
 
@@ -3072,7 +3073,20 @@ export class Game {
     this.animate();
   };
 
+  /**
+   * Eases the view toward its target and draws, then keeps going each frame
+   * while it's still easing or a pan or stroke is on. One loop only: called
+   * again while a frame is already queued, it leaves the drawing to that
+   * frame (every pointer move calls this; each starting its own loop made
+   * a long pan draw the board once per move, every frame).
+   */
   private animate = () => {
+    if (this.frame) return;
+    this.step();
+  };
+
+  private step = () => {
+    this.frame = 0;
     const lerp = (a: number, b: number) => a + (b - a) * 0.25;
     this.current.scale = lerp(this.current.scale, this.target.scale);
     this.current.x = lerp(this.current.x, this.target.x);
@@ -3089,7 +3103,7 @@ export class Game {
       this.canvasDrag.active
     ) {
       this.canvas.dataset.moving = "1";
-      this.frame = requestAnimationFrame(this.animate);
+      this.frame = requestAnimationFrame(this.step);
     } else if (this.canvas.dataset.moving) {
       // Close enough: land exactly on the target, so where the view ends up
       // doesn't depend on how many frames it took.
@@ -4778,6 +4792,7 @@ export class Game {
   cleanup() {
     this.disposed = true;
     cancelAnimationFrame(this.frame);
+    this.frame = 0;
     cancelAnimationFrame(this.renderFrame);
     this.flushLive();
     if (this.syncTimer !== undefined) clearTimeout(this.syncTimer);

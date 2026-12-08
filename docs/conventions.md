@@ -143,6 +143,10 @@ read `localStorage` or call the API with raw axios outside of it.
     on release, so a selection of N shapes sends N writes per batch, not per
     pointer move. They count in `unsaved`. Each pointer move draws the board
     **once**, after the whole selection has moved: don't render per shape.
+  - `animate()` runs **one** frame loop (easing, pans, strokes). Calling it
+    again while a frame is queued does nothing: that frame draws. Never call
+    `requestAnimationFrame(this.animate)` from elsewhere: a second loop draws
+    the board twice a frame, and one per pointer move made long pans crawl.
   - Incoming shape messages draw on the next frame (`requestRender()`), one
     draw however many arrive. Save status (`sync`) reaches React at most every
     250ms: each event re-renders the page around the canvas.
