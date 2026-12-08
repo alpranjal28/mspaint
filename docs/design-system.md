@@ -182,7 +182,7 @@ The canvas route is the only dark UI. Its background is `slate-canvas` and its
 chrome floats on top.
 
 - **Toolbars and panels:** reuse the `PANEL` constant in
-  [`Canvas.tsx`](../apps/web/components/Canvas.tsx) and don't restyle it:
+  [`canvas/styles.ts`](../apps/web/components/canvas/styles.ts) and don't restyle it:
   `rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur`.
 - **Tool buttons:**
   - Idle: `text-white/70`, hover `bg-white/10`.
@@ -399,7 +399,7 @@ use a quarter of the short side, at most 32.
 
 ### Selection
 
-- The selection color is `rgb(124, 156, 255)` (`SELECTION_RGB` in `Game.ts`).
+- The selection color is `rgb(124, 156, 255)` (`SELECTION_RGB` in `draw/paint.ts`).
   Always go through `selectionColor(alpha)`.
 - Selected shapes get a **halo**: a wider, translucent stroke drawn behind the
   shape. Don't recolor the shape itself, because the user's chosen color must

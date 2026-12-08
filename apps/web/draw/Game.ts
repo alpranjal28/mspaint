@@ -1,24 +1,126 @@
-import { Tools } from "../components/Canvas";
+import { Tools } from "../components/canvas/tools";
 import { SvgContext, embeddedFonts } from "./svgContext";
 import { canvasToPdf } from "./pdf";
 
-export type ExportFormat = "png" | "svg" | "pdf";
 import type { RoomConnection } from "./connection";
+
 import {
+  type Fingerprint,
+  type Guide,
+  type Peer,
+  type RemoteCursor,
+  type SelectionState,
+  type TextEditor,
+  type Viewport,
+} from "./types";
+import {
+  BIND_REACH,
+  CONNECTOR_GAP,
+  CULL_MARGIN_PX,
+  CURSOR_SEND_INTERVAL_MS,
+  CURSOR_STALE_MS,
+  ERASER_RADIUS,
+  EXPORT_MAX_PX,
+  EXPORT_PADDING,
+  EXPORT_SCALE,
+  FIT_MARGIN,
+  FRAME_NAME_SIZE,
+  FRAME_TAG_GAP,
+  FRAME_TAG_H,
+  FREEHAND_MIN_STEP,
+  GRID_SIZE,
+  GUIDE_RGB,
+  HIGHLIGHT_ALPHA,
+  LABEL_MIN_SIZE,
+  LABEL_SIZE,
+  LEGIBLE_TEXT_PX,
+  LOD_BELOW_SCALE,
+  MAX_SCALE,
+  MIN_SCALE,
+  MIN_SHAPE_SIZE,
+  PIN_ACTIVE,
+  PIN_FILL,
+  PIN_INK,
+  PIN_R,
+  PRESENT_MARGIN,
+  REJOIN_SETTLE_MS,
+  SNAP_DISTANCE,
+  STICKY_DEFAULT_COLOR,
+  STICKY_FONT_WEIGHT,
+  STICKY_INK,
+  STICKY_LABEL_SIZE,
+  STICKY_SIZE,
+  TEXT_DEFAULT_SIZE,
+  TEXT_LINE_HEIGHT,
+  TEXT_MIN_SIZE,
+  VIEWPORT_SEND_INTERVAL_MS,
+  ZOOM_STEPS,
+} from "./constants";
+import {
+  distToSegment,
+  type Extent,
+  normRect,
+  type Point,
+  pointInPolygon,
+  polygonOf,
+} from "./geometry";
+import {
+  byName,
+  canHaveLabel,
+  frameName,
+  isFillable,
+  isFrame,
+  isImage,
+  isSticky,
+  type Labelled,
+  type LineShape,
+  newGroupId,
+  type RectShape,
+} from "./kinds";
+import {
+  CANVAS_RGB,
+  CURSOR_COLORS,
+  cursorColorIndex,
+  highlightWidth,
+  selectionColor,
+  solidFillColor,
+  tapeAngle,
+} from "./paint";
+import { LaserPointer } from "./laser";
+import { Outbox } from "./outbox";
+import {
+  calculateShapeOffset,
+  getCursorForHandle,
+  getShapePosition,
+  labelBox,
+  processShapes,
+  styleOf,
+  updateShapePosition,
+} from "./shapes";
+import { drawArrowHead, drawRough, drawTape, traceShape, wrapLabel } from "./strokes";
+import {
+  dataUrlOf,
+  ImageStore,
+  IMAGE_GAP,
+  IMAGE_PASTE_MAX,
+  IMAGE_VIEW_SHARE,
+  imageFiles,
+  prepareImage,
+} from "./images";
+import { CLIPBOARD_TYPE, isTypingIn, PASTE_MAX_TEXT, readClipboardShapes } from "./clipboard";
+import {
+  type Action,
   loadShapes,
   parseStored,
-  Payload,
-  Shapes,
-  Action,
-  ShapeStyle,
-  LEGACY_STYLE,
-  TextProps,
-  RectKind,
-  fetchImage,
-  statusOf,
-  UploadError,
-  uploadImage,
+  type Payload,
+  type RectKind,
+  type Shapes,
+  type ShapeStyle,
+  type TextProps,
 } from "./http";
+
+export type ExportFormat = "png" | "svg" | "pdf";
+export { STICKY_DEFAULT_COLOR } from "./constants";
 
 // Extend Window interface to store mouse position
 declare global {
@@ -28,415 +130,15 @@ declare global {
   }
 }
 
-interface SelectionState {
-  active: boolean;
-  startX: number;
-  startY: number;
-  selectedShape?: Payload;
-  selectedShapes: Payload[];
-  isDragging: boolean;
-  dragOffsetX: number;
-  dragOffsetY: number;
-  isResizing: boolean;
-  resizeHandle: string;
-  isMultiSelect: boolean;
-  shapeOffsets: Map<string, { x: number; y: number }>;
-  originalBoundingBox?: {
-    minX: number;
-    minY: number;
-    maxX: number;
-    maxY: number;
-  };
-}
-
-// Text: line height as a multiple of font size, default on-screen size for new
-// text, and the smallest size a resize may shrink it to.
-const TEXT_LINE_HEIGHT = 1.25;
-const TEXT_DEFAULT_SIZE = 24; // screen px; stored in world units (÷ zoom)
-const TEXT_MIN_SIZE = 4;
-// Labels inside shapes: this size in world units, shrinking to fit.
-const LABEL_SIZE = 20;
-const LABEL_MIN_SIZE = 10;
-const LABEL_PAD = 8;
-type Box = { x: number; y: number; w: number; h: number };
-type Labelled = { label?: string };
-const canHaveLabel = (s: Shapes) => (s.type === "rect" && s.kind !== "image") || s.type === "ellipse";
-// Eraser reach around the pointer, and the smallest drag that makes a shape
-// (a tap with a shape tool makes nothing), both in screen px.
-const ERASER_RADIUS = 10;
-const MIN_SHAPE_SIZE = 3;
-// Zoom: limits, the levels the +/- buttons step through, and Fit's margin.
-const MIN_SCALE = 0.1;
-const MAX_SCALE = 5;
-const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4, 5];
-const FIT_MARGIN = 80; // screen px around the drawing
-// Export: margin around the drawing, pixel density, and a size cap.
-const EXPORT_PADDING = 32;
-const EXPORT_SCALE = 2;
-const EXPORT_MAX_PX = 8192;
-
-interface TextEditor {
-  el: HTMLTextAreaElement;
-  x: number; // world coordinates of the top-left of the first line box
-  y: number;
-  fontSize: number;
-  color: string;
-  /** Set when editing an existing shape; it is hidden on canvas meanwhile. */
-  shapeId?: string;
-  /** Set when editing the label of this rect/ellipse instead of a text shape. */
-  labelOf?: string;
-  before?: Shapes;
-}
-
-// One accent for everything selection-related (halo, marquee, bounding box,
-// handles). Shapes are never recolored, so their own color stays visible.
-const SELECTION_RGB = "124, 156, 255";
-const selectionColor = (alpha: number) => `rgba(${SELECTION_RGB}, ${alpha})`;
-
-// --- Fill ---
-// "Solid" is the fill colour mixed into the canvas colour: opaque (it covers
-// what's behind) yet darker than an outline of the same colour, so edges read.
-const CANVAS_RGB = [0x17, 0x16, 0x1b];
-const SOLID_FILL_STRENGTH = 0.35;
-function solidFillColor(color: string): string {
-  const m = /^#([0-9a-f]{6})$/i.exec(color);
-  if (!m) return color;
-  const n = parseInt(m[1]!, 16);
-  const rgb = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c, i) =>
-    Math.round(CANVAS_RGB[i]! + (c - CANVAS_RGB[i]!) * SOLID_FILL_STRENGTH)
-  );
-  return `rgb(${rgb.join(", ")})`;
-}
-
-/**
- * Small seeded PRNG (mulberry32). Rough fills are seeded by shape id so
- * every client, and every frame, draws the same wobble.
- */
-function seededRandom(seed: string): () => number {
-  let h = 2166136261;
-  for (let i = 0; i < seed.length; i++) h = Math.imul(h ^ seed.charCodeAt(i), 16777619);
-  return () => {
-    h = (h + 0x6d2b79f5) | 0;
-    let t = Math.imul(h ^ (h >>> 15), 1 | h);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-// --- Snapping ---
-// The grid is the background dots: GRID_SIZE world units apart, panned and
-// zoomed with the canvas. Shape snapping lines a moving selection's edges and
-// centres up with other shapes'. Holding Alt turns both off.
-const GRID_SIZE = 24;
-const SNAP_DISTANCE = 6; // screen px
-const GUIDE_RGB = "240, 101, 149";
-interface Guide {
-  axis: "x" | "y"; // "x": a vertical line at x = at
-  at: number;
-  from: number;
-  to: number;
-}
-
-// --- Freehand ---
-const FREEHAND_MIN_STEP = 2; // screen px between recorded pencil points
-
-// --- Highlighter ---
-// A pencil stroke drawn wide and see-through. One stroke() per mark, so where
-// a mark crosses itself it doesn't darken; separate marks do build up.
-const HIGHLIGHT_ALPHA = 0.35;
-const highlightWidth = (strokeWidth: number) => strokeWidth * 3 + 10;
-
-// --- Geometry ---
-type Point = { x: number; y: number };
-
-/** A rect's box with positive width/height (old data may be negative). */
-function normRect(s: { x: number; y: number; width: number; height: number }) {
-  return {
-    x: Math.min(s.x, s.x + s.width),
-    y: Math.min(s.y, s.y + s.height),
-    w: Math.abs(s.width),
-    h: Math.abs(s.height),
-  };
-}
-
-/** Corner points of the polygon variants, inside their box. */
-function polygonOf(s: {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-  kind?: RectKind;
-}): Point[] | null {
-  const { x, y, w, h } = normRect(s);
-  if (s.kind === "diamond") {
-    return [
-      { x: x + w / 2, y },
-      { x: x + w, y: y + h / 2 },
-      { x: x + w / 2, y: y + h },
-      { x, y: y + h / 2 },
-    ];
-  }
-  if (s.kind === "triangle") {
-    return [
-      { x: x + w / 2, y },
-      { x: x + w, y: y + h },
-      { x, y: y + h },
-    ];
-  }
-  return null;
-}
-
-/** Corner radius of a rounded rect: a quarter of the short side, at most 32. */
-function cornerRadius(w: number, h: number) {
-  return Math.min(Math.min(w, h) / 4, 32);
-}
-
-function distToSegment(p: Point, a: Point, b: Point) {
-  const dx = b.x - a.x;
-  const dy = b.y - a.y;
-  const len2 = dx * dx + dy * dy;
-  const t = len2
-    ? Math.max(0, Math.min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2))
-    : 0;
-  return Math.hypot(p.x - (a.x + t * dx), p.y - (a.y + t * dy));
-}
-
-function pointInPolygon(p: Point, pts: Point[]) {
-  let inside = false;
-  for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
-    const a = pts[i]!;
-    const b = pts[j]!;
-    if (a.y > p.y !== b.y > p.y && p.x < ((b.x - a.x) * (p.y - a.y)) / (b.y - a.y) + a.x) {
-      inside = !inside;
-    }
-  }
-  return inside;
-}
-
-const isFillable = (shape: Shapes) => (shape.type === "rect" && shape.kind !== "image") || shape.type === "ellipse";
-
-// --- Laser pointer ---
-// A fading trail, never stored: sent as batched "laser" messages that the
-// server relays without touching the database.
-const LASER_FADE_MS = 900;
-const LASER_SEND_INTERVAL_MS = 30;
-const LASER_RGB = "255, 77, 77";
-interface LaserPoint {
-  x: number; // world coordinates
-  y: number;
-  t: number; // performance.now() when drawn (or received)
-  start?: boolean; // first point of a new stroke: not joined to the previous
-}
-
-// --- Connectors ---
-type LineShape = Extract<Shapes, { type: "line" }>;
-type RectShape = Extract<Shapes, { type: "rect" }>;
-const CONNECTOR_GAP = 6; // space between an attached end and the outline
-const BIND_REACH = 8; // screen px outside a shape that still attaches
-
-// Live cursors of other people in the room.
-interface RemoteCursor {
-  x: number; // world coordinates
-  y: number;
-  username: string;
-  color: string;
-  lastSeen: number;
-}
-const CURSOR_SEND_INTERVAL_MS = 40; // ~25 updates/s per person
-const VIEWPORT_SEND_INTERVAL_MS = 100; // the view, for anyone following you
-/** What part of the canvas someone is looking at (screen px, like `current`). */
-type Viewport = { x: number; y: number; scale: number; width: number; height: number };
-/** Someone else in the room (one entry per tab), for the presence list. */
-interface Peer {
-  userId: string;
-  username: string;
-  color: string;
-  viewport: Viewport | null;
-}
-const CURSOR_STALE_MS = 30_000; // safety net if a leave message is missed
-/**
- * Shape writes wait in an outbox until the server echoes them back (it does
- * that only after storing them). One not echoed after this long is sent again:
- * the link may have dropped it, or a rate limit did.
- */
-const RESEND_AFTER_MS = 5_000;
-/**
- * Drawing only what's on screen. A shape is skipped when its bounds, padded
- * by this many screen px (selection halo, arrowheads, rough fills' overshoot),
- * miss the view.
- */
-const CULL_MARGIN_PX = 40;
-/** Zoomed out past this, pencil strokes drop points closer than a screen pixel apart. */
-const LOD_BELOW_SCALE = 0.75;
-/** Text smaller than this on screen can't be read: labels are skipped, text is drawn as a faint bar. */
-const LEGIBLE_TEXT_PX = 4;
-
-/** World-space extent: min and max corners. */
-type Extent = { minX: number; minY: number; maxX: number; maxY: number };
-/** What a cached pencil/text extent depends on: the objects, and points or text that move in place. */
-type Fingerprint = { shape: unknown; pts: unknown; n: number; a: number; b: number; c: number; d: number; e: number; f: number; text: string };
-
-// Sticky notes: placed with one click, this size, centred on the click.
-const STICKY_SIZE = 200;
-/** Note text: dark on every note colour. */
-const STICKY_INK = "#1E1E24";
-export const STICKY_DEFAULT_COLOR = "#FFD43B";
-const isSticky = (s: Shapes) => s.type === "rect" && s.kind === "sticky";
-/** Handwriting reads smaller than Inter at one size: notes start bigger. */
-const STICKY_LABEL_SIZE = 28;
-const STICKY_FONT_WEIGHT = 600;
-/** A small turn for a note's tape, steady per note: -4° to 4°. */
-function tapeAngle(id: string) {
-  let h = 0;
-  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) | 0;
-  return (((Math.abs(h) % 81) - 40) / 10) * (Math.PI / 180);
-}
-const newGroupId = () => `g${Math.random().toString(36).slice(2, 12)}`;
-
-// Images: pictures pasted or dropped on the board, stored by the HTTP API.
-const isImage = (s: Shapes) => s.type === "rect" && s.kind === "image";
-/** At most this many images from one paste or drop. */
-const IMAGE_PASTE_MAX = 10;
-/** Bigger than this (px, either side) is shrunk before upload. */
-const IMAGE_MAX_SIDE = 2560;
-/** Bigger than this (bytes) is re-encoded before upload; the server takes 3 MB. */
-const IMAGE_REENCODE_BYTES = 1024 * 1024;
-/** The types the server keeps as they are; anything else the browser can read is re-encoded. */
-const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-/** A new image covers at most this share of the view. */
-const IMAGE_VIEW_SHARE = 0.6;
-/** Between images placed side by side, in world units. */
-const IMAGE_GAP = 24;
-/** Our upload, failing for a while (offline, a server error): tried at most this far apart. */
-const UPLOAD_RETRY_MAX_MS = 30_000;
-/** Someone else's picture that isn't stored yet: looked for at most this far apart. */
-const IMAGE_WAIT_MAX_MS = 60_000;
-
-/** A picture on the board, by image id (see Game.images). */
-type ImageEntry = {
-  state: "loading" | "ready" | "waiting" | "error";
-  bitmap?: ImageBitmap;
-  blob?: Blob;
-  /** Settles when the latest attempt to load it does. */
-  done: Promise<void>;
-  /** Attempts that found it not there yet, and the timer for the next. */
-  tries: number;
-  retry?: number;
-};
-
-/** Image files in a paste or drop, in order. */
-function imageFiles(data: DataTransfer | null | undefined): File[] {
-  if (!data) return [];
-  let files = [...data.files];
-  // Some sources list a pasted image only as an item.
-  if (!files.length) files = [...data.items].filter((i) => i.kind === "file").map((i) => i.getAsFile()!).filter(Boolean);
-  return files.filter((f) => f.type.startsWith("image/"));
-}
-
-/**
- * A picture ready to upload: as it is when it's small and of a type the
- * server keeps; otherwise shrunk to IMAGE_MAX_SIDE and re-encoded as WebP
- * (which keeps transparency). Throws if the browser can't read it.
- */
-async function prepareImage(file: Blob): Promise<{ blob: Blob; bitmap: ImageBitmap }> {
-  let bitmap: ImageBitmap;
-  try {
-    bitmap = await createImageBitmap(file);
-  } catch {
-    throw new Error("That file isn't an image that can be added");
-  }
-  const side = Math.max(bitmap.width, bitmap.height);
-  if (side <= IMAGE_MAX_SIDE && IMAGE_TYPES.includes(file.type) && file.size <= IMAGE_REENCODE_BYTES) {
-    return { blob: file, bitmap };
-  }
-  const k = Math.min(1, IMAGE_MAX_SIDE / side);
-  const c = document.createElement("canvas");
-  c.width = Math.max(1, Math.round(bitmap.width * k));
-  c.height = Math.max(1, Math.round(bitmap.height * k));
-  c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
-  bitmap.close();
-  const blob = await new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/webp", 0.9));
-  if (!blob) throw new Error("That image couldn't be read");
-  return { blob, bitmap: await createImageBitmap(blob) };
-}
-
-const dataUrlOf = (blob: Blob) =>
-  new Promise<string>((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result as string);
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(blob);
-  });
-
-// Frames: named areas. The name sits above the top-left corner, in world units.
-const isFrame = (s: Shapes) => s.type === "rect" && s.kind === "frame";
-const FRAME_NAME_SIZE = 14;
-const FRAME_TAG_H = 20; // the name's clickable strip
-const FRAME_TAG_GAP = 4;
-/** Comment pins: radius in screen px, and colours (the sun and cobalt tokens, ink). */
-const PIN_R = 12;
-const PIN_FILL = "#FFC53D";
-const PIN_ACTIVE = "#2F5BFF";
-const PIN_INK = "#1B1A1F";
-
-/** Screen px kept around a frame while presenting it. */
-const PRESENT_MARGIN = 24;
-/** "Frame 2" before "Frame 10": the order frames are presented in. */
-const byName = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
-const frameName = (p: Payload) => ((p.shape as RectShape).label ?? "").trim() || "Frame";
-
-// Copy and paste: shapes go on the clipboard as tagged JSON text, so they
-// paste into any room, in any tab (and are plain text everywhere else).
-const CLIPBOARD_TYPE = "draw.app/shapes";
-/** A paste is someone else's text: at most this many shapes, and this much text. */
-const PASTE_MAX_SHAPES = 2000;
-const PASTE_MAX_TEXT = 10_000;
-
-/**
- * Shapes from clipboard text, and the room they were copied in (missing on
- * copies from before images), or null if it isn't ours. Checked: it may
- * come from anywhere.
- */
-function readClipboardShapes(text: string): { shapes: Payload[]; room?: number } | null {
-  if (!text.startsWith("{") || !text.includes(CLIPBOARD_TYPE)) return null;
-  let data: any;
-  try {
-    data = JSON.parse(text);
-  } catch {
-    return null;
-  }
-  if (data?.type !== CLIPBOARD_TYPE || !Array.isArray(data.shapes)) return null;
-  const ok = (p: any) =>
-    p && typeof p === "object" && typeof p.id === "string" && p.shape && typeof p.shape === "object" &&
-    ["rect", "ellipse", "line", "pencil", "text"].includes(p.shape.type);
-  const shapes = data.shapes.filter(ok).slice(0, PASTE_MAX_SHAPES);
-  return shapes.length ? { shapes, room: Number.isInteger(data.room) ? data.room : undefined } : null;
-}
-
-const isTypingIn = (t: EventTarget | null) => {
-  const el = t as HTMLElement | null;
-  return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
-};
-
-/** After a rejoin, how long to wait for re-sent writes before reloading the board anyway. */
-const REJOIN_SETTLE_MS = 4_000;
-const CURSOR_COLORS = [
-  "#FF6B6B", "#FFA94D", "#FCC419", "#51CF66",
-  "#22B8CF", "#4DABF7", "#9775FA", "#F06595",
-];
-// Stable per user, so someone keeps their color across reloads.
-function cursorColorIndex(userId: string) {
-  let h = 0;
-  for (const ch of userId) h = (h * 31 + ch.charCodeAt(0)) | 0;
-  return Math.abs(h) % CURSOR_COLORS.length;
-}
-
 export class Game {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
   private conn: RoomConnection;
-  /** Shape writes not yet confirmed by the server, oldest first. */
-  private outbox: { id: string; fn: string; text: string; sentAt: number }[] = [];
+  /** Shape writes not yet confirmed by the server (see Outbox). */
+  private outbox = new Outbox(
+    (text) => this.conn.send({ type: "chat", roomId: this.roomId, message: text }),
+    () => this.emitSync()
+  );
   private outboxTick?: number;
   /** Reloading the board from the server after a rejoin. */
   private resyncing = false;
@@ -458,22 +160,8 @@ export class Game {
   private pointer: Point | null = null;
   /** The frame being presented, if any: only it shows, filling the screen. */
   private presenting: string | null = null;
-  /**
-   * Pictures by image id: loading, ready (the bitmap, and the file for SVG
-   * export), waiting (its shape is here but the upload isn't yet: tried
-   * again now and then, and at once on "image-ready") or failed. Loaded once
-   * per Game, when first drawn; ours are ready from the start.
-   */
-  private images = new Map<string, ImageEntry>();
-  /**
-   * Our pictures still to be stored, oldest first: their shapes are already
-   * on the board. Sent one at a time, again after a failure, until the
-   * server stores or refuses each.
-   */
-  private uploads: { imageId: string; blob: Blob; tries: number; nextAt: number }[] = [];
-  private uploadBusy = false;
-  /** Pictures being read for the queue (copied from another room). */
-  private fetching = 0;
+  /** The room's pictures, and our uploads still to go (see ImageStore). Made in the constructor. */
+  private images!: ImageStore;
   /** Someone else presenting to the room (null: nobody, or this user). */
   private roomPresenter: { connId: string; username: string; frameId: string } | null = null;
   /**
@@ -549,13 +237,13 @@ export class Game {
   private lastViewportKey = "";
   private lastViewportSent = 0;
   private viewportTimer?: number;
-  /** Laser trails: "self" plus one per remote connection id. */
-  private lasers = new Map<string, LaserPoint[]>();
+  /** Laser trails, ours and others' (see LaserPointer). */
+  private laser = new LaserPointer({
+    send: (points) => this.sendRaw({ type: "laser", roomId: this.roomId, points }),
+    render: () => this.render(),
+  });
+  /** The laser tool is pressed: moves add to our trail. */
   private laserActive = false;
-  private laserOutbox: { x: number; y: number; start?: true }[] = [];
-  private laserTimer?: number;
-  private lastLaserSent = 0;
-  private laserFrame?: number;
   /** Shapes a connector end would attach to right now (highlighted). */
   private bindHints: string[] = [];
   /** Lines as they were before a drag detached them (for undo). */
@@ -586,6 +274,13 @@ export class Game {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d")!;
     this.conn = conn;
+    this.images = new ImageStore(roomId, {
+      render: () => this.render(),
+      stored: (imageId) => this.sendRaw({ type: "image-ready", roomId: this.roomId, imageId }),
+      refused: (imageId) => this.dropImage(imageId),
+      uploads: (error) => this.emitUploads(error),
+      saving: () => this.emitSync(),
+    });
     this.selectedTool = selectedTool;
     this.roomId = roomId;
     this.resizeObserver = new ResizeObserver(this.handleResize);
@@ -607,10 +302,10 @@ export class Game {
     this.initSocket();
     this.initEvents();
     this.outboxTick = window.setInterval(() => {
-      this.flushOutbox();
-      void this.flushUploads();
+      this.outbox.flush();
+      void this.images.flush();
     }, 1_000);
-    window.addEventListener("online", this.onOnline);
+    window.addEventListener("online", this.images.online);
     // Now that this canvas is listening: who's here already?
     this.sendRaw({ type: "presence-request", roomId: this.roomId });
   }
@@ -635,7 +330,7 @@ export class Game {
   private mergeLoaded(page: Payload[]) {
     if (this.disposed) return; // a page that was already on its way
     const have = new Set(this.tempShapes.map((s) => s.id));
-    for (const s of this.processShapes(page)) {
+    for (const s of processShapes(page)) {
       if (have.has(s.id) || this.erasedWhileLoading.has(s.id)) continue;
       // A live move that arrived before this shape did.
       const moved = this.pendingMoves.get(s.id);
@@ -747,21 +442,6 @@ export class Game {
     if (wait <= 0) sendNow();
     else this.viewportTimer = window.setTimeout(() => this.queueViewport(), wait);
   }
-  // filter/processing for init
-  private processShapes(shapes: Payload[] = []): Payload[] {
-    if (!shapes.length) return [];
-    const sorted = shapes.sort(
-      (a, b) => (a.timestamp || 0) - (b.timestamp || 0)
-    );
-    const active = new Map<string, Payload>();
-    sorted.forEach((shape) => {
-      if (shape.function === "erase") active.delete(shape.id);
-      else if (shape.function === "draw" || shape.function === "move")
-        active.set(shape.id, shape);
-    });
-    return Array.from(active.values());
-  }
-
   // extablishes connectiona at boot
   private initSocket() {
     this.conn.onRejoin = () => this.rejoined();
@@ -781,8 +461,7 @@ export class Game {
         this.onPresenter(data.presenter ?? null);
       } else if (data.type === "image-ready" && typeof data.imageId === "string") {
         // Someone's upload landed: show it if we were waiting for it.
-        const entry = this.images.get(data.imageId);
-        if (entry && entry.state !== "ready") this.fetchEntry(data.imageId, entry);
+        this.images.arrived(data.imageId);
       } else if (data.type === "comment" || data.type === "comment-deleted" || data.type === "comment-error") {
         // Comments live in React (CommentsPanel); the canvas only draws pins.
         this.onRoomEvent?.(data);
@@ -811,22 +490,11 @@ export class Game {
         };
         if (this.following === data.connId) this.showView(peer.viewport);
       } else if (data.type === "laser" && Array.isArray(data.points)) {
-        // Spread the batch over the interval it was drawn in, so it fades
-        // smoothly instead of in steps.
-        const now = performance.now();
-        const n = data.points.length;
-        data.points.forEach((p: { x: number; y: number; start?: boolean }, i: number) => {
-          this.addLaserPoint(data.connId, {
-            x: p.x,
-            y: p.y,
-            start: p.start,
-            t: now - ((n - 1 - i) * LASER_SEND_INTERVAL_MS) / n,
-          });
-        });
+        this.laser.received(data.connId, data.points);
       } else if (data.type === "cursor-leave") {
         if (this.cursors.delete(data.connId)) this.render();
       } else if (data.type === "broadcasted") {
-        this.confirm(data.message);
+        this.outbox.confirm(data.message);
         try {
           const message = JSON.parse(data.message);
           this.handleSocketMessage(message, typeof data.stored === "string" ? data.stored : undefined);
@@ -1244,7 +912,7 @@ export class Game {
       ctx.fillStyle = "rgba(0, 0, 0, 0.18)";
       ctx.fill();
       ctx.restore();
-      this.drawTape(x + w / 2, y, Math.min(w * 0.42, 96), Math.min(Math.max(h * 0.12, 12), 26), tapeAngle(payload.id));
+      drawTape(this.ctx, x + w / 2, y, Math.min(w * 0.42, 96), Math.min(Math.max(h * 0.12, 12), 26), tapeAngle(payload.id));
     }
     if (payload.id !== this.editor?.labelOf) {
       ctx.save();
@@ -1252,28 +920,6 @@ export class Game {
       this.drawLabel(payload.shape, false);
       ctx.restore();
     }
-  }
-
-  /** A strip of frosted tape centred on (cx, cy), with torn short ends. */
-  private drawTape(cx: number, cy: number, w: number, h: number, angle: number) {
-    const ctx = this.ctx;
-    const teeth = 4;
-    const jag = Math.min(3, h / 6);
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(angle);
-    ctx.beginPath();
-    ctx.moveTo(-w / 2, -h / 2);
-    ctx.lineTo(w / 2, -h / 2);
-    for (let i = 1; i <= teeth; i++) ctx.lineTo(w / 2 + (i % 2 ? -jag : 0), -h / 2 + (h * i) / teeth);
-    ctx.lineTo(-w / 2, h / 2);
-    for (let i = 1; i <= teeth; i++) ctx.lineTo(-w / 2 + (i % 2 ? jag : 0), h / 2 - (h * i) / teeth);
-    ctx.closePath();
-    ctx.shadowColor = "rgba(0, 0, 0, 0.18)";
-    ctx.shadowBlur = 2;
-    ctx.fillStyle = "rgba(244, 240, 228, 0.62)";
-    ctx.fill();
-    ctx.restore();
   }
 
   // --- Comment pins ---
@@ -1449,8 +1095,7 @@ export class Game {
     this.readOnly = on;
     if (!on) return;
     // Writes still waiting can't be saved any more: the server refuses viewers'.
-    this.outbox = [];
-    this.emitSync();
+    this.outbox.clear();
     this.detachTextEditor(); // the server would refuse it anyway
     this.drawing.active = false;
     this.pencilPoints = [];
@@ -1483,39 +1128,8 @@ export class Game {
   }
 
   // --- Shape Manipulation ---
-  private updateShapePosition(shape: Payload, pos: { x: number; y: number }) {
-    const { shape: s } = shape;
-    const current = this.getShapePosition(shape);
-    const dx = pos.x - current.x;
-    const dy = pos.y - current.y;
-    switch (s.type) {
-      case "rect":
-      case "text":
-        s.x = pos.x;
-        s.y = pos.y;
-        break;
-      case "ellipse":
-        s.x = pos.x;
-        s.y = pos.y;
-        break;
-      case "line":
-        s.x = pos.x;
-        s.y = pos.y;
-        s.x2 += dx;
-        s.y2 += dy;
-        break;
-      case "pencil":
-        if (s.points) {
-          s.points = s.points.map((pt) => ({ x: pt.x + dx, y: pt.y + dy }));
-        }
-        break;
-    }
-    shape.timestamp = Date.now();
-    shape.function = "move";
-  }
-
   private moveShape(payload: Payload, x: number, y: number): void {
-    this.updateShapePosition(payload, { x, y });
+    updateShapePosition(payload, { x, y });
     this.sendShapeMessage(payload);
     this.animate();
   }
@@ -1615,7 +1229,7 @@ export class Game {
         if (shape) {
           const pos = isUndo ? action.oldPosition : action.newPosition;
           if (pos) {
-            this.updateShapePosition(shape, pos);
+            updateShapePosition(shape, pos);
             this.sendShapeMessage(shape);
           }
         }
@@ -1699,17 +1313,6 @@ export class Game {
   }
 
   // --- Styling ---
-  private styleOf(payload: Payload): ShapeStyle {
-    const color = payload.color ?? LEGACY_STYLE.color;
-    return {
-      color,
-      strokeWidth: payload.strokeWidth ?? LEGACY_STYLE.strokeWidth,
-      fill: payload.fill ?? LEGACY_STYLE.fill,
-      // Shapes filled before fill colours existed follow their stroke.
-      fillColor: payload.fillColor ?? color,
-    };
-  }
-
   /** The current style as stored on a new shape: fill only where it applies. */
   private styleFor(shape: Shapes): Partial<ShapeStyle> {
     const { fill, fillColor, ...stroke } = this.style;
@@ -1739,7 +1342,7 @@ export class Game {
 
   private restyleSelection(style: Partial<ShapeStyle>) {
     for (const shape of this.selection.selectedShapes) {
-      const oldStyle = this.styleOf(shape);
+      const oldStyle = styleOf(shape);
       const patch = { ...style };
       // Picking a fill colour for an unfilled shape fills it.
       if (patch.fillColor && !patch.fill && oldStyle.fill === "none")
@@ -1852,21 +1455,7 @@ export class Game {
       ...new Set(shapes.filter((s) => isImage(s.shape)).map((s) => (s.shape as RectShape).imageId).filter((id): id is string => !!id)),
     ];
     if (room === undefined || room === this.roomId || !ids.length) return this.pasteShapes(shapes);
-    const moved = new Map<string, string>();
-    let failure: string | null = null;
-    this.fetching += ids.length;
-    this.emitUploads();
-    for (const id of ids) {
-      try {
-        const blob = await fetchImage(room, id);
-        moved.set(id, this.queueUpload(blob, await createImageBitmap(blob)));
-      } catch {
-        failure = "An image couldn't be copied";
-      } finally {
-        this.fetching--;
-      }
-    }
-    this.emitUploads(failure);
+    const moved = await this.images.copy(room, ids);
     const kept = shapes.flatMap((s) => {
       if (!isImage(s.shape)) return [s];
       const to = moved.get((s.shape as RectShape).imageId ?? "");
@@ -1889,7 +1478,7 @@ export class Game {
     for (const file of picked) {
       try {
         const { blob, bitmap } = await prepareImage(file);
-        added.push({ id: this.queueUpload(blob, bitmap), w: bitmap.width, h: bitmap.height });
+        added.push({ id: this.images.queue(blob, bitmap), w: bitmap.width, h: bitmap.height });
       } catch {
         failure = "That image couldn't be read";
       }
@@ -1931,60 +1520,6 @@ export class Game {
     this.selectPasted(placed);
   }
 
-  /** A prepared picture: shown from memory at once, stored when the network lets us. Returns its new id. */
-  private queueUpload(blob: Blob, bitmap: ImageBitmap): string {
-    const imageId = crypto.randomUUID();
-    this.images.set(imageId, { state: "ready", bitmap, blob, tries: 0, done: Promise.resolve() });
-    this.uploads.push({ imageId, blob, tries: 0, nextAt: 0 });
-    this.emitSync();
-    void this.flushUploads();
-    return imageId;
-  }
-
-  /**
-   * Sends the oldest waiting upload, then the next. Offline, or after a
-   * failure that may pass (no answer, a server error, too many at once), it
-   * waits and tries again, sooner once the network is back. Refused (too big,
-   * not an image, no longer an editor): its shapes are taken away again.
-   */
-  private async flushUploads() {
-    const item = this.uploads[0];
-    if (this.uploadBusy || this.disposed || !item || Date.now() < item.nextAt) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
-      this.emitUploads();
-      return;
-    }
-    this.uploadBusy = true;
-    let failure: string | null = null;
-    try {
-      await uploadImage(this.roomId, item.blob, item.imageId);
-      this.uploads = this.uploads.filter((u) => u !== item);
-      this.sendRaw({ type: "image-ready", roomId: this.roomId, imageId: item.imageId });
-    } catch (err) {
-      if (err instanceof UploadError && !err.retry) {
-        this.uploads = this.uploads.filter((u) => u !== item);
-        this.dropImage(item.imageId);
-        failure = err.message;
-      } else {
-        item.tries++;
-        const backoff = Math.min(UPLOAD_RETRY_MAX_MS, 1_000 * 2 ** item.tries);
-        item.nextAt = Date.now() + Math.max(backoff, err instanceof UploadError ? err.waitMs : 0);
-      }
-    } finally {
-      this.uploadBusy = false;
-    }
-    if (this.disposed) return;
-    this.emitUploads(failure);
-    this.emitSync();
-    if (this.uploads[0] && Date.now() >= this.uploads[0].nextAt) void this.flushUploads();
-  }
-
-  /** The network is back: waiting uploads go now. */
-  private onOnline = () => {
-    for (const item of this.uploads) item.nextAt = 0;
-    void this.flushUploads();
-  };
-
   /**
    * A picture the server refused: its shapes leave the board (for everyone)
    * and the undo history, as if never added.
@@ -2010,7 +1545,6 @@ export class Game {
     this.history = forget(this.history);
     this.redoStack = forget(this.redoStack);
     for (const id of ids) this.sendShapeMessage("erase", id);
-    this.images.delete(imageId);
     this.render();
   }
 
@@ -2019,53 +1553,13 @@ export class Game {
    * the browser to be back online, and what went wrong with the last one (if anything).
    */
   private emitUploads(error: string | null = null) {
-    const pending = this.uploads.length + this.fetching;
-    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-    this.onRoomEvent?.({ type: "images", pending, waiting: pending > 0 && offline, error });
-  }
-
-  /** The picture for an image id: loading it the first time it's asked for. */
-  private imageEntry(id: string) {
-    let entry = this.images.get(id);
-    if (!entry) {
-      entry = { state: "loading", tries: 0, done: Promise.resolve() };
-      this.images.set(id, entry);
-      this.fetchEntry(id, entry);
-    }
-    return entry;
-  }
-
-  /**
-   * Loads a picture into its entry. Not there yet (404: its upload is still
-   * on its way): waiting, and tried again later, or when "image-ready" says.
-   */
-  private fetchEntry(id: string, entry: ImageEntry) {
-    clearTimeout(entry.retry);
-    entry.retry = undefined;
-    entry.done = fetchImage(this.roomId, id)
-      .then(async (blob) => {
-        entry.bitmap = await createImageBitmap(blob);
-        entry.blob = blob;
-        entry.state = "ready";
-      })
-      .catch((err) => {
-        const status = statusOf(err);
-        if (status === 404 || status === null || status >= 500) {
-          entry.state = "waiting";
-          entry.tries++;
-          const wait = Math.min(IMAGE_WAIT_MAX_MS, 2_000 * 2 ** (entry.tries - 1));
-          if (!this.disposed) entry.retry = window.setTimeout(() => this.fetchEntry(id, entry), wait);
-        } else {
-          entry.state = "error";
-        }
-      })
-      .finally(() => !this.disposed && this.render());
+    this.onRoomEvent?.({ type: "images", ...this.images.status(), error });
   }
 
   /** Waits until the pictures among `shapes` are loaded (or have failed): for exports. */
   private async loadImages(shapes: Payload[]) {
-    await Promise.all(
-      shapes.filter((s) => isImage(s.shape) && (s.shape as RectShape).imageId).map((s) => this.imageEntry((s.shape as RectShape).imageId!).done)
+    await this.images.load(
+      shapes.filter((s) => isImage(s.shape) && (s.shape as RectShape).imageId).map((s) => (s.shape as RectShape).imageId!)
     );
   }
 
@@ -2079,7 +1573,7 @@ export class Game {
       ctx.strokeRect(x, y, w, h);
       return;
     }
-    const entry = shape.imageId ? this.imageEntry(shape.imageId) : undefined;
+    const entry = shape.imageId ? this.images.entry(shape.imageId) : undefined;
     if (entry?.state === "ready" && entry.bitmap) {
       ctx.drawImage(entry.bitmap, x, y, w, h);
       return;
@@ -2145,8 +1639,8 @@ export class Game {
     const top = this.nextZ();
     this.batch(() =>
       copies.forEach((copy, i) => {
-        const pos = this.getShapePosition(copy);
-        this.updateShapePosition(copy, { x: pos.x + dx, y: pos.y + dy });
+        const pos = getShapePosition(copy);
+        updateShapePosition(copy, { x: pos.x + dx, y: pos.y + dy });
         copy.function = "draw"; // after moving it, which marks it a move
         copy.z = top + i;
         copy.timestamp = Date.now();
@@ -2286,8 +1780,8 @@ export class Game {
         if (!newGroups.has(copy.group)) newGroups.set(copy.group, newGroupId());
         copy.group = newGroups.get(copy.group);
       }
-      const pos = this.getShapePosition(copy);
-      this.updateShapePosition(copy, { x: pos.x + offset, y: pos.y + offset });
+      const pos = getShapePosition(copy);
+      updateShapePosition(copy, { x: pos.x + offset, y: pos.y + offset });
       copy.function = "draw";
       copy.timestamp = Date.now();
       copy.z = this.nextZ();
@@ -2396,7 +1890,7 @@ export class Game {
       if (this.containsPoint(target, { x: c.x + ux * mid, y: c.y + uy * mid })) lo = mid;
       else hi = mid;
     }
-    const t = hi + CONNECTOR_GAP + this.styleOf(target).strokeWidth / 2;
+    const t = hi + CONNECTOR_GAP + styleOf(target).strokeWidth / 2;
     return { x: c.x + ux * t, y: c.y + uy * t };
   }
 
@@ -2457,38 +1951,6 @@ export class Game {
     }
   }
 
-  // --- Resize Handling ---
-  private resizeShape(
-    payload: Payload,
-    x: number,
-    y: number,
-    handle: string,
-    startX: number,
-    startY: number
-  ): void {
-    if (!payload || !payload.shape) return;
-    const { shape } = payload;
-    const dx = x - startX;
-    const dy = y - startY;
-    if (shape.type === "rect") {
-      // this.handleRectResize(shape, dx, dy, handle);
-      if (shape.width < 0) {
-        shape.x += shape.width;
-        shape.width = Math.abs(shape.width);
-      }
-      if (shape.height < 0) {
-        shape.y += shape.height;
-        shape.height = Math.abs(shape.height);
-      }
-    } else if (shape.type === "text") {
-      shape.x += dx;
-      shape.y += dy;
-    }
-    payload.timestamp = Date.now();
-    payload.function = "move";
-    this.render();
-  }
-
   private resizeGroup(x: number, y: number, e: MouseEvent) {
     if (!this.selection.originalBoundingBox) return;
 
@@ -2543,23 +2005,16 @@ export class Game {
         const originalS = originalShape.shape!;
         const s = shape.shape;
 
-        const relativeX =
-          (this.getShapePosition(originalShape).x - originalBBox.minX) /
-          originalWidth;
-        const relativeY =
-          (this.getShapePosition(originalShape).y - originalBBox.minY) /
-          originalHeight;
-
         const newX =
           originalBBox.minX +
           translateX +
-          (this.getShapePosition(originalShape).x - originalBBox.minX) * scaleX;
+          (getShapePosition(originalShape).x - originalBBox.minX) * scaleX;
         const newY =
           originalBBox.minY +
           translateY +
-          (this.getShapePosition(originalShape).y - originalBBox.minY) * scaleY;
+          (getShapePosition(originalShape).y - originalBBox.minY) * scaleY;
 
-        this.updateShapePosition(shape, { x: newX, y: newY });
+        updateShapePosition(shape, { x: newX, y: newY });
 
         switch (s.type) {
           case "rect":
@@ -2700,26 +2155,6 @@ export class Game {
   //   }
   // }
 
-  // cursor style
-  private getCursorForHandle(handle: string): string {
-    switch (handle) {
-      case "nw":
-      case "se":
-        return "nwse-resize";
-      case "ne":
-      case "sw":
-        return "nesw-resize";
-      case "n":
-      case "s":
-        return "ns-resize";
-      case "e":
-      case "w":
-        return "ew-resize";
-      default:
-        return "move";
-    }
-  }
-
   // --- Mouse Events ---
   private getMousePos(e: MouseEvent) {
     const rect = this.canvas.getBoundingClientRect();
@@ -2731,38 +2166,6 @@ export class Game {
       x: (x - this.current.x) / this.current.scale,
       y: (y - this.current.y) / this.current.scale,
     };
-  }
-
-  private calculateShapeOffset(
-    payload: Payload,
-    pos: { x: number; y: number }
-  ): { x: number; y: number } {
-    if (!payload || !payload.shape) return { x: 0, y: 0 };
-
-    const { shape } = payload;
-    let offsetX = 0;
-    let offsetY = 0;
-
-    switch (shape.type) {
-      case "ellipse":
-        offsetX = pos.x - shape.x;
-        offsetY = pos.y - shape.y;
-        break;
-      case "rect":
-      case "line":
-      case "text":
-        offsetX = pos.x - shape.x;
-        offsetY = pos.y - shape.y;
-        break;
-      case "pencil":
-        if (shape.points && shape.points.length > 0) {
-          offsetX = pos.x - shape.points[0]!.x;
-          offsetY = pos.y - shape.points[0]!.y;
-        }
-        break;
-    }
-
-    return { x: offsetX, y: offsetY };
   }
 
   private onMouseDown = (e: MouseEvent) => {
@@ -2795,7 +2198,7 @@ export class Game {
     switch (this.selectedTool) {
       case Tools.Laser:
         this.laserActive = true;
-        this.laserPoint(pos, true);
+        this.laser.point(pos, true);
         break;
 
       case Tools.Hand:
@@ -2892,7 +2295,7 @@ export class Game {
             );
           });
           this.prepareDetach();
-          this.canvas.style.cursor = this.getCursorForHandle(handle);
+          this.canvas.style.cursor = getCursorForHandle(handle);
           return;
         }
 
@@ -2934,7 +2337,7 @@ export class Game {
           // Store original positions before dragging
           this.originalPositions.clear();
           this.selection.selectedShapes.forEach((shape) => {
-            this.originalPositions.set(shape.id, this.getShapePosition(shape));
+            this.originalPositions.set(shape.id, getShapePosition(shape));
           });
 
           // Keep existing selection and just update drag state. Mark it
@@ -2951,7 +2354,7 @@ export class Game {
           // Store individual offsets for each selected shape
           this.selection.shapeOffsets.clear();
           this.selection.selectedShapes.forEach((shape) => {
-            const offset = this.calculateShapeOffset(shape, pos);
+            const offset = calculateShapeOffset(shape, pos);
             this.selection.shapeOffsets.set(shape.id, offset);
           });
 
@@ -3009,7 +2412,7 @@ export class Game {
             this.selection.selectedShapes.forEach((shape) => {
               this.originalPositions.set(
                 shape.id,
-                this.getShapePosition(shape)
+                getShapePosition(shape)
               );
             });
 
@@ -3020,7 +2423,7 @@ export class Game {
             // Store individual offsets for each selected shape
             this.selection.shapeOffsets.clear();
             this.selection.selectedShapes.forEach((shape) => {
-              const offset = this.calculateShapeOffset(shape, pos);
+              const offset = calculateShapeOffset(shape, pos);
               this.selection.shapeOffsets.set(shape.id, offset);
             });
 
@@ -3076,7 +2479,7 @@ export class Game {
     const onPin = e.buttons === 0 && !this.presenting && !!this.pinAt(e);
     if (onPin !== (this.canvas.dataset.pin === "1")) this.canvas.dataset.pin = onPin ? "1" : "";
     if (this.laserActive) {
-      this.laserPoint(pos);
+      this.laser.point(pos);
       return;
     }
 
@@ -3142,7 +2545,7 @@ export class Game {
       } else if (this.selection.selectedShape) {
         const handle = this.getBoundingBoxResizeHandle(pos);
         if (handle) {
-          this.canvas.style.cursor = this.getCursorForHandle(handle);
+          this.canvas.style.cursor = getCursorForHandle(handle);
         } else {
           this.canvas.style.cursor = "move";
         }
@@ -3169,7 +2572,7 @@ export class Game {
     const pos = this.getMousePos(e);
     if (this.laserActive) {
       this.laserActive = false;
-      this.flushLaser();
+      this.laser.flush();
       return;
     }
 
@@ -3253,7 +2656,7 @@ export class Game {
               x: 0,
               y: 0,
             };
-            const newPos = this.getShapePosition(shape);
+            const newPos = getShapePosition(shape);
             // A connector that came loose: snapshot it so undo re-attaches.
             const before = this.bindSnapshots.get(shape.id);
             if (before && JSON.stringify(before) !== JSON.stringify(shape.shape)) {
@@ -3338,43 +2741,14 @@ export class Game {
 
   // --- Saving: the outbox ---
 
-  /**
-   * Queues a shape write and sends it if the link is up. It stays queued
-   * until the server echoes it back, so nothing is lost to a dropped link:
-   * it goes again on the next rejoin.
-   */
+  /** Queues a shape write (see Outbox). */
   private sendShape(message: { id?: string; function?: string }) {
-    const id = String(message.id ?? "");
-    const fn = String(message.function ?? "");
-    // Only the latest position of a shape matters: an older queued move is replaced.
-    if (fn === "move") this.outbox = this.outbox.filter((o) => !(o.fn === "move" && o.id === id));
-    this.outbox.push({ id, fn, text: JSON.stringify(message), sentAt: 0 });
-    this.flushOutbox();
-  }
-
-  /** Sends what's unsent, and re-sends what's gone unconfirmed too long. */
-  private flushOutbox(force = false) {
-    const now = Date.now();
-    for (const item of this.outbox) {
-      if (!force && item.sentAt && now - item.sentAt < RESEND_AFTER_MS) continue;
-      if (!this.conn.send({ type: "chat", roomId: this.roomId, message: item.text })) break;
-      item.sentAt = now;
-    }
-    this.emitSync();
-  }
-
-  /** The server echoed a write: if it was ours, it's saved. */
-  private confirm(text: unknown) {
-    const i = this.outbox.findIndex((o) => o.text === text);
-    if (i === -1) return;
-    this.outbox.splice(i, 1);
-    this.emitSync();
+    this.outbox.add(message);
   }
 
   /** Tells the UI how saving is going (only when that changes). */
   private emitSync() {
-    const now = Date.now();
-    const stale = this.outbox.some((o) => !o.sentAt || now - o.sentAt >= RESEND_AFTER_MS);
+    const stale = this.outbox.stale;
     const pending = this.unsaved;
     const key = `${pending}:${stale}:${this.resyncing}`;
     if (key === this.lastSyncKey) return;
@@ -3387,11 +2761,11 @@ export class Game {
    * before closing while there are any.
    */
   public get unsaved(): number {
-    return this.outbox.length + this.uploads.length;
+    return this.outbox.length + this.images.pending;
   }
   /** Whether a write of this shape is still waiting to be saved. */
   public unsavedShape(id: string): boolean {
-    return this.outbox.some((o) => o.id === id);
+    return this.outbox.has(id);
   }
 
 
@@ -3417,14 +2791,14 @@ export class Game {
     this.queueViewport();
 
     this.resyncing = true;
-    this.flushOutbox(true);
-    this.onOnline();
+    this.outbox.flush(true);
+    this.images.online();
     const start = Date.now();
     while (this.outbox.length && Date.now() - start < REJOIN_SETTLE_MS) {
       await new Promise((r) => setTimeout(r, 100));
     }
     try {
-      this.reconcile(this.processShapes(await loadShapes(this.roomId)));
+      this.reconcile(processShapes(await loadShapes(this.roomId)));
     } catch {
       // Couldn't load: keep what's on screen; the next rejoin tries again.
     }
@@ -3438,7 +2812,7 @@ export class Game {
    * the selection holds references to them.
    */
   private reconcile(server: Payload[]) {
-    const waiting = new Set(this.outbox.map((o) => o.id));
+    const waiting = this.outbox.shapeIds();
     const local = new Map(this.tempShapes.map((s) => [s.id, s]));
     const next: Payload[] = [];
     for (const s of server) {
@@ -3486,7 +2860,7 @@ export class Game {
     this.pointer = null;
     if (this.laserActive) {
       this.laserActive = false;
-      this.flushLaser();
+      this.laser.flush();
     }
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
     this.cursorTimer = undefined;
@@ -3514,93 +2888,14 @@ export class Game {
         const m = 4 / this.current.scale;
         ctx.strokeRect(b.minX - m, b.minY - m, b.maxX - b.minX + 2 * m, b.maxY - b.minY + 2 * m);
       } else {
-        this.traceShape(p.shape);
+        traceShape(this.ctx, p.shape);
         ctx.stroke();
       }
     }
     ctx.restore();
   }
 
-  // --- Laser pointer ---
-  private laserPoint(pos: { x: number; y: number }, start = false) {
-    this.addLaserPoint("self", { x: pos.x, y: pos.y, t: performance.now(), start });
-    this.laserOutbox.push(start ? { x: pos.x, y: pos.y, start: true } : { x: pos.x, y: pos.y });
-    const wait = LASER_SEND_INTERVAL_MS - (performance.now() - this.lastLaserSent);
-    if (wait <= 0) this.flushLaser();
-    else if (this.laserTimer === undefined)
-      this.laserTimer = window.setTimeout(() => this.flushLaser(), wait);
-  }
-
-  private flushLaser() {
-    if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);
-    this.laserTimer = undefined;
-    if (!this.laserOutbox.length) return;
-    this.lastLaserSent = performance.now();
-    this.sendRaw({ type: "laser", roomId: this.roomId, points: this.laserOutbox });
-    this.laserOutbox = [];
-  }
-
-  private addLaserPoint(key: string, point: LaserPoint) {
-    let trail = this.lasers.get(key);
-    if (!trail) this.lasers.set(key, (trail = []));
-    trail.push(point);
-    this.scheduleLaserFrame();
-  }
-
-  /** Keeps rendering while any trail is still fading. */
-  private scheduleLaserFrame() {
-    if (this.laserFrame !== undefined || !this.lasers.size) return;
-    this.laserFrame = requestAnimationFrame(() => {
-      this.laserFrame = undefined;
-      this.render();
-    });
-  }
-
-  /** Trails in world space: a soft glow under a bright core, both fading with age. */
-  private drawLasers() {
-    const now = performance.now();
-    const ctx = this.ctx;
-    const scale = this.current.scale;
-    for (const [key, trail] of this.lasers) {
-      const live = trail.filter((p) => now - p.t < LASER_FADE_MS);
-      if (!live.length) {
-        this.lasers.delete(key);
-        continue;
-      }
-      this.lasers.set(key, live);
-      ctx.save();
-      // Flat ends: round caps on see-through segments overlap at every joint
-      // and show as beads along the trail.
-      ctx.lineCap = "butt";
-      for (const [width, alpha, rgb] of [
-        [10, 0.25, LASER_RGB],
-        [3, 1, "255, 214, 214"],
-      ] as const) {
-        for (let i = 1; i < live.length; i++) {
-          const a = live[i - 1]!;
-          const b = live[i]!;
-          if (b.start) continue;
-          const life = 1 - (now - b.t) / LASER_FADE_MS;
-          ctx.strokeStyle = `rgba(${rgb}, ${alpha * life})`;
-          ctx.lineWidth = (width * (0.4 + 0.6 * life)) / scale;
-          ctx.beginPath();
-          ctx.moveTo(a.x, a.y);
-          ctx.lineTo(b.x, b.y);
-          ctx.stroke();
-        }
-      }
-      // A dot at the tip while the pointer is held still.
-      const tip = live[live.length - 1]!;
-      const tipLife = 1 - (now - tip.t) / LASER_FADE_MS;
-      ctx.fillStyle = `rgba(${LASER_RGB}, ${0.9 * tipLife})`;
-      ctx.beginPath();
-      ctx.arc(tip.x, tip.y, 4 / scale, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-    this.scheduleLaserFrame();
-  }
-
+  // --- Others' cursors ---
   /** Pointer + name tag for each collaborator, drawn in screen space. */
   private drawRemoteCursors() {
     if (!this.cursors.size) return;
@@ -3655,7 +2950,6 @@ export class Game {
     e.preventDefault();
     if (this.presenting) return; // the frame fills the screen
     this.stopFollowing();
-    const pos = this.getMousePos(e);
     if (e.ctrlKey) {
       const delta = e.deltaY > 0 ? 0.95 : 1.05;
       const newScale = this.target.scale * delta;
@@ -3861,7 +3155,7 @@ export class Game {
 
   /** The width a shape is actually drawn at (highlighter marks are wider). */
   private drawnWidth(payload: Payload): number {
-    const w = this.styleOf(payload).strokeWidth;
+    const w = styleOf(payload).strokeWidth;
     return payload.shape.type === "pencil" && payload.shape.highlight
       ? highlightWidth(w)
       : w;
@@ -3896,11 +3190,11 @@ export class Game {
             break;
           }
           if (opts.fill !== false) this.fillShape(tempShape, opts.color);
-          this.traceShape(shape);
+          traceShape(this.ctx, shape);
           this.ctx.stroke();
           // Not in the selection halo, and not while the textarea shows it.
           if (opts.fill !== false && tempShape.id !== this.editor?.labelOf) {
-            this.drawLabel(shape, this.styleOf(tempShape).fill !== "none");
+            this.drawLabel(shape, styleOf(tempShape).fill !== "none");
           }
           break;
         case "line":
@@ -3909,12 +3203,13 @@ export class Game {
           this.ctx.lineTo(shape.x2, shape.y2);
           this.ctx.stroke();
           if (shape.arrowEnd) {
-            this.drawArrowHead(
+            drawArrowHead(
+              this.ctx,
               shape.x,
               shape.y,
               shape.x2,
               shape.y2,
-              this.styleOf(tempShape).strokeWidth
+              styleOf(tempShape).strokeWidth
             );
           }
           break;
@@ -4007,34 +3302,13 @@ export class Game {
     ctx.lineTo(last.x, last.y);
   }
 
-  /** Puts a rect-family or ellipse outline in the current path. */
-  private traceShape(shape: Shapes) {
-    const ctx = this.ctx;
-    ctx.beginPath();
-    if (shape.type === "ellipse") {
-      ctx.ellipse(shape.x, shape.y, Math.abs(shape.rx), Math.abs(shape.ry), 0, 0, Math.PI * 2);
-      return;
-    }
-    if (shape.type !== "rect") return;
-    const pts = polygonOf(shape);
-    if (pts) {
-      ctx.moveTo(pts[0]!.x, pts[0]!.y);
-      for (const p of pts.slice(1)) ctx.lineTo(p.x, p.y);
-      ctx.closePath();
-      return;
-    }
-    const { x, y, w, h } = normRect(shape);
-    if (shape.kind === "rounded") ctx.roundRect(x, y, w, h, cornerRadius(w, h));
-    else ctx.rect(x, y, w, h);
-  }
-
   private fillShape(payload: Payload, colorOverride?: string) {
-    const { fill, fillColor, strokeWidth } = this.styleOf(payload);
+    const { fill, fillColor, strokeWidth } = styleOf(payload);
     if (fill === "none" || !isFillable(payload.shape)) return;
     const ctx = this.ctx;
     const base = colorOverride ?? fillColor;
     ctx.save();
-    this.traceShape(payload.shape);
+    traceShape(this.ctx, payload.shape);
     // Zoomed out until pattern lines are under ~3px apart, they blur into a
     // tint anyway: draw the tint, and skip generating the pattern.
     const blurred = this.lodStep > 0 && Math.max(7, strokeWidth * 3.5) * this.current.scale < 3;
@@ -4045,7 +3319,7 @@ export class Game {
       const b = this.getShapeBoundingBox(payload);
       if (b) {
         ctx.clip();
-        this.drawRough(b, payload.id, base, strokeWidth);
+        drawRough(this.ctx, b, payload.id, base, strokeWidth);
       }
     } else {
       // Hatch: diagonal strokes clipped to the shape, spaced by stroke width.
@@ -4065,77 +3339,6 @@ export class Game {
       }
     }
     ctx.restore();
-  }
-
-  /**
-   * Hand-drawn hachure: parallel slanted pen lines, each a little bowed and
-   * uneven in spacing, drawn twice with a small offset like a quick sketch.
-   * Seeded by shape id, so it's the same on every client and every frame.
-   */
-  private drawRough(
-    b: { minX: number; minY: number; maxX: number; maxY: number },
-    seed: string,
-    color: string,
-    strokeWidth: number
-  ) {
-    const ctx = this.ctx;
-    const rand = seededRandom(seed);
-    const cx = (b.minX + b.maxX) / 2;
-    const cy = (b.minY + b.maxY) / 2;
-    // Half the diagonal: rotated lines this long cover the whole box.
-    const r = Math.hypot(b.maxX - b.minX, b.maxY - b.minY) / 2 + 4;
-    const gap = Math.max(8, strokeWidth * 4);
-    const wobble = Math.max(1, strokeWidth * 0.6); // how far a pass strays
-
-    ctx.save();
-    ctx.translate(cx, cy);
-    ctx.rotate(-0.72 + (rand() - 0.5) * 0.12); // about -41deg, like a right hand
-    ctx.strokeStyle = color;
-    ctx.lineWidth = Math.max(1, strokeWidth * 0.5);
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    for (let y = -r + gap / 2; y < r; y += gap) {
-      const base = y + (rand() - 0.5) * gap * 0.3;
-      for (let pass = 0; pass < 2; pass++) {
-        const j = () => (rand() - 0.5) * wobble * 2;
-        const x0 = -r + j() * 3;
-        const x1 = r + j() * 3;
-        const y0 = base + j();
-        const y1 = base + j();
-        // A slight sideways bow, as a hand-drawn line never stays straight.
-        const bow = (rand() - 0.5) * Math.min(gap * 0.6, r * 0.04 + wobble);
-        ctx.moveTo(x0, y0);
-        ctx.quadraticCurveTo((x0 + x1) / 2 + j(), (y0 + y1) / 2 + bow, x1, y1);
-      }
-    }
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  // Two strokes back from the tip; head size grows with stroke width.
-  private drawArrowHead(
-    x1: number,
-    y1: number,
-    x2: number,
-    y2: number,
-    strokeWidth: number
-  ) {
-    const length = Math.hypot(x2 - x1, y2 - y1);
-    if (length === 0) return;
-    const head = Math.min(length * 0.5, Math.max(12, strokeWidth * 4));
-    const angle = Math.atan2(y2 - y1, x2 - x1);
-    const spread = Math.PI / 7;
-    this.ctx.beginPath();
-    this.ctx.moveTo(
-      x2 - head * Math.cos(angle - spread),
-      y2 - head * Math.sin(angle - spread)
-    );
-    this.ctx.lineTo(x2, y2);
-    this.ctx.lineTo(
-      x2 - head * Math.cos(angle + spread),
-      y2 - head * Math.sin(angle + spread)
-    );
-    this.ctx.stroke();
   }
 
   /** The drag-to-select rectangle in world coordinates, while one is active. */
@@ -4383,7 +3586,7 @@ export class Game {
       // The textarea shows this text while it's being edited.
       if (tempShape.id === this.editor?.shapeId) return;
       if (!this.onScreen(tempShape, view)) return;
-      const style = this.styleOf(tempShape);
+      const style = styleOf(tempShape);
       const isMarkedForErasure = this.eraserState.shapesToErase.has(
         tempShape.id
       );
@@ -4431,7 +3634,7 @@ export class Game {
     this.drawGuides();
     this.shapeBoundingBox();
     this.drawPins();
-    this.drawLasers();
+    this.laser.draw(this.ctx, this.current.scale);
     this.drawRemoteCursors();
     this.syncTextEditor(); // follow pan and zoom
   }
@@ -4563,68 +3766,9 @@ export class Game {
 
   // --- Shape labels ---
 
-  /** Where a rect/ellipse's label may go, in world units. */
-  private labelBox(shape: Shapes): Box | null {
-    let b: Box;
-    let kind: string;
-    if (shape.type === "rect") {
-      const r = normRect(shape);
-      // A frame's name is above it: that's where it's edited and clicked.
-      if (shape.kind === "frame")
-        return { x: r.x, y: r.y - FRAME_TAG_H - FRAME_TAG_GAP, w: Math.max(r.w, 40), h: FRAME_TAG_H };
-      b = { x: r.x, y: r.y, w: r.w, h: r.h };
-      kind = shape.kind ?? "rect";
-    } else if (shape.type === "ellipse") {
-      const rx = Math.abs(shape.rx);
-      const ry = Math.abs(shape.ry);
-      b = { x: shape.x - rx, y: shape.y - ry, w: 2 * rx, h: 2 * ry };
-      kind = "ellipse";
-    } else return null;
-    // The part of the box that's inside the outline: a diamond's middle, an
-    // ellipse's inscribed rectangle, the wide lower part of a triangle.
-    const [fw, fh, top] =
-      kind === "diamond"
-        ? [0.5, 0.5, 0.25]
-        : kind === "ellipse"
-          ? [0.7, 0.7, 0.15]
-          : kind === "triangle"
-            ? [0.5, 0.4, 0.5]
-            : [1, 1, 0];
-    const w = Math.max(b.w * fw - 2 * LABEL_PAD, 1);
-    const h = Math.max(b.h * fh - 2 * LABEL_PAD, 1);
-    return { x: b.x + (b.w - w) / 2, y: b.y + b.h * top + (b.h * fh - h) / 2, w, h };
-  }
-
-  /** Breaks text into lines no wider than `maxW` at the current font. */
-  private wrapLabel(text: string, maxW: number): string[] {
-    const ctx = this.ctx;
-    const lines: string[] = [];
-    for (const paragraph of text.split("\n")) {
-      let line = "";
-      for (const word of paragraph.split(" ")) {
-        const next = line ? `${line} ${word}` : word;
-        if (ctx.measureText(next).width <= maxW || !line) {
-          line = next;
-        } else {
-          lines.push(line);
-          line = word;
-        }
-        // A word wider than the shape breaks anywhere.
-        while (ctx.measureText(line).width > maxW && line.length > 1) {
-          let cut = line.length - 1;
-          while (cut > 1 && ctx.measureText(line.slice(0, cut)).width > maxW) cut--;
-          lines.push(line.slice(0, cut));
-          line = line.slice(cut);
-        }
-      }
-      lines.push(line);
-    }
-    return lines;
-  }
-
   /** Lines and size for a label, shrunk until it fits (down to a minimum). */
   private labelLayout(shape: Shapes, text = (shape as Labelled).label) {
-    const box = this.labelBox(shape);
+    const box = labelBox(shape);
     if (!box || !text) return null;
     this.ctx.save();
     const fontAt = this.labelFont(shape);
@@ -4632,7 +3776,7 @@ export class Game {
     let lines: string[];
     for (;;) {
       this.ctx.font = fontAt(fontSize);
-      lines = this.wrapLabel(text, box.w);
+      lines = wrapLabel(this.ctx, text, box.w);
       const fits = lines.length * fontSize * TEXT_LINE_HEIGHT <= box.h;
       if (fits || fontSize <= LABEL_MIN_SIZE) break;
       fontSize = Math.max(LABEL_MIN_SIZE, fontSize * 0.9);
@@ -4797,7 +3941,7 @@ export class Game {
     }
     try {
       for (const s of area.shapes) {
-        const color = this.styleOf(s).color;
+        const color = styleOf(s).color;
         ctx.lineWidth = this.drawnWidth(s);
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
@@ -4939,9 +4083,9 @@ export class Game {
       color: labelOf
         ? isSticky(labelOf.shape)
           ? STICKY_INK
-          : this.styleOf(labelOf).color
+          : styleOf(labelOf).color
         : existing
-          ? this.styleOf(existing).color
+          ? styleOf(existing).color
           : this.style.color,
       shapeId: existing?.id,
       labelOf: labelOf?.id,
@@ -4977,7 +4121,7 @@ export class Game {
     const scale = this.current.scale;
     if (ed.labelOf) {
       const target = this.tempShapes.find((s) => s.id === ed.labelOf);
-      const box = target && this.labelBox(target.shape);
+      const box = target && labelBox(target.shape);
       if (!target || !box) return void this.commitTextEditor(); // erased meanwhile
       const l = this.labelLayout(target.shape, ed.el.value || " ")!;
       const h = l.lines.length * l.lineHeight;
@@ -5102,26 +4246,6 @@ export class Game {
   };
 
   // --- Helper Methods ---
-  private getShapePosition(payload: Payload): { x: number; y: number } {
-    if (!payload || !payload.shape) {
-      return { x: 0, y: 0 };
-    }
-    const { shape } = payload;
-    switch (shape.type) {
-      case "rect":
-      case "line":
-      case "text":
-      case "ellipse":
-        return { x: shape.x, y: shape.y };
-      case "pencil":
-        return shape.points?.[0]
-          ? { x: shape.points[0].x, y: shape.points[0].y }
-          : { x: 0, y: 0 };
-      default:
-        return { x: 0, y: 0 };
-    }
-  }
-
   private lastHitPos?: { x: number; y: number };
 
   /**
@@ -5220,8 +4344,8 @@ export class Game {
     const { shape } = payload;
     const strokeWidth = 7 + pad; // hit distance from a line or outline
     // Outlines are picked near the edge; filled shapes anywhere inside.
-    const filled = this.styleOf(payload).fill !== "none" || isImage(shape);
-    const edge = strokeWidth + this.styleOf(payload).strokeWidth / 2;
+    const filled = styleOf(payload).fill !== "none" || isImage(shape);
+    const edge = strokeWidth + styleOf(payload).strokeWidth / 2;
     // A label is part of its shape: clicking the words picks the shape.
     if (this.labelHit(shape, point)) return true;
     switch (shape.type) {
@@ -5540,8 +4664,8 @@ export class Game {
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     clearInterval(this.outboxTick);
-    window.removeEventListener("online", this.onOnline);
-    for (const entry of this.images.values()) clearTimeout(entry.retry);
+    window.removeEventListener("online", this.images.online);
+    this.images.dispose();
     this.conn.onMessage = undefined;
     this.conn.onRejoin = undefined;
     this.canvas.removeEventListener("mousedown", this.onMouseDown);
@@ -5558,8 +4682,7 @@ export class Game {
     this.canvas.removeEventListener("drop", this.onDrop);
     clearInterval(this.cursorPurge);
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
-    if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);
-    if (this.laserFrame !== undefined) cancelAnimationFrame(this.laserFrame);
+    this.laser.dispose();
     clearTimeout(this.viewportTimer);
     // Remove touch events
     this.canvas.removeEventListener("touchstart", this.onTouchStart);
@@ -5725,7 +4848,7 @@ export class Game {
       this.onStopInteracting();
     } else if (this.laserActive) {
       this.laserActive = false;
-      this.flushLaser();
+      this.laser.flush();
     } else {
       // Select and Hand: end where the finger is; it has barely moved.
       this.touchMouseEvent("mouseup", at);

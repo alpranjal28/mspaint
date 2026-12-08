@@ -21,8 +21,31 @@ Inside `apps/web`:
 
 - `app/`: routes.
 - `components/`: feature components, with shared primitives in `components/ui/`.
-- `draw/`: the canvas engine (`Game.ts`) and shape types plus the history
-  fetch (`http.ts`).
+  The canvas page is `Canvas.tsx` (state and layout); its pieces are in
+  `components/canvas/`: the tool list and the `Tools` enum (`tools.ts`), the
+  toolbar, style panel, export menu, presenter bar, presence list,
+  connection banner, small controls, and the shared panel classes
+  (`styles.ts`).
+- `draw/`: the canvas engine. `Game.ts` is the `Game` class. Around it:
+  - `http.ts`: shape types, the history fetch, and image upload/download;
+  - `constants.ts` (sizes, timings, limits), `types.ts` (Game's own state),
+    `geometry.ts`, `kinds.ts` (`isImage`, `isFrame`, …), `paint.ts`
+    (colours, drawing helpers), `clipboard.ts`;
+  - `shapes.ts`: plain functions of a shape's data (`styleOf`, position,
+    moving, the label box, the resize cursor);
+  - `strokes.ts`: drawing helpers that take the context as an argument
+    (outlines, tape, arrowheads, rough fill, label wrapping). Pass
+    `this.ctx` at the call: export swaps it for its own canvas or an
+    `SvgContext`;
+  - `outbox.ts`: the `Outbox`, shape writes waiting for the server's echo;
+  - `laser.ts`: the `LaserPointer`, everyone's laser trails and our batching;
+  - `images.ts`: preparing files, and the `ImageStore`, the room's pictures
+    and our upload queue;
+  - `connection.ts`, `svgContext.ts`, `pdf.ts`.
+
+  New code that doesn't need the board's state goes in these, not in
+  `Game.ts`. A part with its own state goes in a class like `Outbox` or
+  `ImageStore`, with a small host object for what it needs from `Game`.
 - `src/lib/auth.ts`: everything about the session.
 - `config.ts`: backend URLs chosen by `NODE_ENV`.
 
@@ -298,10 +321,9 @@ version.
 
 ### Adding a tool: checklist
 
-1. Add it to the `Tools` enum and the right `*_TOOLS` list in `Canvas.tsx`,
-   with a label, a lucide icon and a **unique** shortcut letter. Don't build a
-   module-level map keyed by `Tools` in `Game.ts`: the two files import each
-   other, so the enum is undefined while `Game.ts` loads.
+1. Add it to the `Tools` enum and the right `*_TOOLS` list in
+   `components/canvas/tools.ts`, with a label, a lucide icon and a **unique**
+   shortcut letter.
    - If it is drawn inside a box, make it a new `RectKind`. Then you only add
      its outline in `traceShape` and its hit-test in `isPointInShape`
      (`polygonOf` covers polygons).
@@ -428,6 +450,15 @@ minutes."
   per-IP limits.
 
 ## WebSocket protocol (`apps/ws-backend`)
+
+The server's code, in `src/`: `index.ts` (connecting, `subscribe`,
+`unsubscribe`, and passing every other message on), `rooms.ts` (who's
+connected where, presenters, and the send helpers), `relay.ts` (messages
+relayed and never stored: cursors, presence, views, presenting, lasers,
+`image-ready`), `shapes.ts` (`chat`: shape writes), `comments.ts`,
+`membership.ts` (the 2s membership sync), `heartbeat.ts` and `limits.ts`
+(rate limits, size caps). A new message type goes in the module it belongs
+to, and gets one line in `index.ts`.
 
 - **Connecting:** `ws://localhost:8080?token=<access JWT>`. An invalid or
   missing token closes the connection immediately.
