@@ -47,7 +47,7 @@ test("shape labels: typed into the shape, moving and syncing with it", async ({ 
   await test.step("a long label wraps and shrinks to stay inside", async () => {
     await page.mouse.dblclick(600, 460);
     await expect(editor).toHaveValue("Build it");
-    await page.waitForTimeout(150);
+    await expect(editor).toBeFocused();
     await page.keyboard.press("Control+a");
     await page.keyboard.type("Ship the new onboarding flow before the end of the sprint, then celebrate");
     await page.keyboard.press("Escape");
@@ -77,8 +77,7 @@ test("shape labels: typed into the shape, moving and syncing with it", async ({ 
     await drag(page, [900, 300], [1100, 420]); // ellipse, outlined
     await page.keyboard.press("t");
     await page.mouse.click(1000, 360);
-    await expect(editor).toBeVisible();
-    await page.waitForTimeout(150);
+    await expect(editor).toBeFocused();
     await page.keyboard.type("Ship");
     await page.keyboard.press("Escape");
     await expect.poll(() => shapes().find((s) => s.shape.type === "ellipse")?.shape.label).toBe("Ship");
@@ -96,7 +95,7 @@ test("shape labels: typed into the shape, moving and syncing with it", async ({ 
   await test.step("emptying a label removes it", async () => {
     await page.keyboard.press("v");
     await page.mouse.dblclick(1000, 360);
-    await page.waitForTimeout(150);
+    await expect(editor).toBeFocused();
     await page.keyboard.press("Control+a");
     await page.keyboard.press("Backspace");
     await page.keyboard.press("Escape");

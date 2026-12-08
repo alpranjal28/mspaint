@@ -1,6 +1,6 @@
 import { expect, test, type CDPSession, type Page } from "@playwright/test";
 import { storedShapes } from "../../lib/db";
-import { newCanvas, parkPointer, trackErrors } from "../../lib/canvas";
+import { newCanvas, parkPointer, settled, trackErrors } from "../../lib/canvas";
 
 test.use({ hasTouch: true });
 
@@ -95,7 +95,7 @@ test("touch: one finger draws, two fingers pinch-zoom and pan", async ({ page })
     await touch(cdp, "touchEnd", [[350, 540]]);
     await touch(cdp, "touchMove", [[300, 560]]);
     await touch(cdp, "touchEnd", []);
-    await page.waitForTimeout(400);
+    await settled(page);
     expect(shapes()).toHaveLength(1);
   });
 

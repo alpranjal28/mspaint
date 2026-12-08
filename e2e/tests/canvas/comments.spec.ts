@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { req, signup } from "../../lib/api";
-import { button, drag, gotoCanvas, newCanvas, parkPointer, pixel, signInContext, trackErrors } from "../../lib/canvas";
+import { button, drag, gotoCanvas, newCanvas, parkPointer, pixel, settled, signInContext, trackErrors } from "../../lib/canvas";
 import { storedComments } from "../../lib/db";
 
 /**
@@ -100,7 +100,7 @@ test("comments: pin one to a shape, talk it over live, resolve it", async ({ pag
     await page.keyboard.press("h");
     await drag(page, [700, 500], [200, 150]); // pan it far away
     await panel.getByRole("article").getByRole("button", { name: "Rectangle" }).click();
-    await page.waitForTimeout(600);
+    await settled(page);
     await parkPointer(page);
     const [r, g, b] = await pixel(page, page.viewportSize()!.width / 2 - 100, page.viewportSize()!.height / 2);
     expect(Math.min(r, g, b), "the rectangle's left edge, centred").toBeGreaterThan(200);
@@ -123,7 +123,7 @@ test("comments: viewers can comment too", async ({ page, browser }) => {
   const vicPage = await ctx.newPage();
   await vicPage.goto(`/room/${room.id}`);
   await expect(button(vicPage, "Comment")).toBeVisible();
-  await vicPage.waitForTimeout(600);
+  await settled(vicPage);
   await vicPage.keyboard.press("c");
   await vicPage.mouse.click(400, 275);
   await expect(vicPage.getByRole("textbox", { name: "New comment" })).toBeFocused();
@@ -151,8 +151,7 @@ test("comments: @mention someone; they get a badge until they look", async ({ pa
 
   await test.step("typing @ offers the room's people; picking one mentions them", async () => {
     await page.reload(); // knows bob is a member now
-    await page.locator("canvas").waitFor();
-    await page.waitForTimeout(600);
+    await settled(page);
     await page.keyboard.press("c");
     await page.mouse.click(400, 275);
     await expect(page.getByRole("textbox", { name: "New comment" })).toBeFocused();
@@ -181,8 +180,7 @@ test("comments: @mention someone; they get a badge until they look", async ({ pa
     await expect(panel.locator(`[data-mention='${bob.userId}']`)).toHaveText("@bob");
     await expect(badge).toHaveCount(0);
     await bobPage.reload();
-    await bobPage.locator("canvas").waitFor();
-    await bobPage.waitForTimeout(800);
+    await settled(bobPage);
     await expect(badge, "read on the server too").toHaveCount(0);
   });
   await ctx.close();

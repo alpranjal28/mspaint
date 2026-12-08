@@ -32,7 +32,6 @@ test("laser pointer: shown live to others, fades, never saved", async ({ page, c
   await expect.poll(() => redAlongPath(viewer), { timeout: 600, intervals: [30] }).toBeGreaterThan(20);
   await page.mouse.up();
 
-  await page.waitForTimeout(1300);
   await parkPointer(page);
   await expect.poll(() => redAlongPath(page), "fades for the presenter").toBe(0);
   await expect.poll(() => redAlongPath(viewer), "and for the viewer").toBe(0);

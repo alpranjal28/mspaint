@@ -20,7 +20,7 @@
   },
   "peerDependencies": {
     "react": "^19",
-    "next": "^15.1.6"
+    "next": "^15.5.29"
   },
   "devDependencies": {
     "@repo/eslint-config": "workspace:*",

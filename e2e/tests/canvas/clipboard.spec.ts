@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { createRoom } from "../../lib/api";
 import { storedShapes } from "../../lib/db";
-import { drag, gotoCanvas, newCanvas, trackErrors } from "../../lib/canvas";
+import { drag, gotoCanvas, newCanvas, settled, trackErrors } from "../../lib/canvas";
 
 /** A paste event carrying this text, as if it came from another app. */
 const pasteText = (page: Page, text: string) =>
@@ -84,7 +84,8 @@ test("copy and paste: between rooms and tabs, as one undo step", async ({ page, 
     await expect.poll(() => storedShapes(room.id).length).toBe(4);
     expect(storedShapes(room.id)[3]!.shape).toMatchObject({ type: "text", text: "Notes from the meeting", x: 200, y: 650 });
     await pasteText(page, '{"type":"draw.app/shapes","shapes":[{"id":1},{"shape":{"type":"bomb"}}]}');
-    await page.waitForTimeout(400);
+    await expect.poll(() => storedShapes(room.id).length).toBe(5);
+    await settled(page);
     expect(storedShapes(room.id).length, "no shapes from junk").toBe(5); // pasted as text instead
     expect(storedShapes(room.id)[4]!.shape.type).toBe("text");
   });

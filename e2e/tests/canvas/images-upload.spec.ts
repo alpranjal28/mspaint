@@ -1,6 +1,6 @@
 import { expect, test, type Browser, type Page } from "@playwright/test";
 import { req, signup, type Room, type TestUser } from "../../lib/api";
-import { button, gotoCanvas, newCanvas, parkPointer, pixel, signInContext, trackErrors } from "../../lib/canvas";
+import { button, gotoCanvas, newCanvas, parkPointer, pixel, settled, signInContext, trackErrors } from "../../lib/canvas";
 import { insertStoredShape, sql, storedShapes } from "../../lib/db";
 import { makePng } from "../../lib/png";
 
@@ -114,7 +114,7 @@ test("a picture the server refuses is taken off the board, with the reason", asy
   // Gone for everyone (the shape went out before the upload), and not undoable back.
   await expect.poll(() => images(room.id).length).toBe(0);
   await button(page, "Undo").click();
-  await page.waitForTimeout(500);
+  await settled(page);
   expect(red(await pixel(page, 540, 380))).toBe(false);
   expect(images(room.id).length).toBe(0);
   expect(errors).toEqual([]);

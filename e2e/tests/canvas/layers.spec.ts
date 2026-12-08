@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { insertStoredShape, storedShapes } from "../../lib/db";
-import { button, drag, gotoCanvas, newCanvas, parkPointer, pixel, trackErrors } from "../../lib/canvas";
+import { button, drag, gotoCanvas, newCanvas, parkPointer, pixel, settled, trackErrors } from "../../lib/canvas";
 
 type RGB = [number, number, number, number];
 const isBlue = (c: RGB) => c[2] > c[0] + 40;
@@ -55,7 +55,7 @@ test("bring to front and send to back", async ({ page, context }) => {
     await page.keyboard.press("Escape");
     await page.mouse.click(370, 280); await page.keyboard.press("Delete");
     await expect.poll(() => shapes().some((r) => r.shape.x === 200), "deletes the top (blue) shape").toBe(false);
-    await page.keyboard.press("Control+z"); await page.waitForTimeout(300);
+    await page.keyboard.press("Control+z"); await settled(page);
     await page.keyboard.press("Control+z");
     await expect.poll(async () => isGreen(await overlap()), "undo restores the order").toBe(true);
     await parkPointer(page);

@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 import { readFileSync } from "node:fs";
 import { inflateSync } from "node:zlib";
-import { button, drag, newCanvas, trackErrors } from "../../lib/canvas";
+import { button, drag, newCanvas, settled, trackErrors } from "../../lib/canvas";
 
 /** Exports through the Export-as menu (or the Export button, for PNG) and returns the file. */
 async function exportAs(page: Page, format: "png" | "svg" | "pdf") {
@@ -113,7 +113,7 @@ test("export: a frame as SVG (vectors, real text, fonts inside) and PDF", async 
   await test.step("zoomed far out, exports still draw everything in full", async () => {
     await page.mouse.click(1000, 650);
     for (let i = 0; i < 4; i++) await page.keyboard.press("-");
-    await page.waitForTimeout(400);
+    await settled(page);
     await page.keyboard.press("Control+a");
     const png = await exportAs(page, "png");
     expect(png.name).toBe(`draw-app-room-${room.id}.png`);

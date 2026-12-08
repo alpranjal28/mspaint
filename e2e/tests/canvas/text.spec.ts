@@ -62,8 +62,7 @@ test("text: create, edit, resize, undo, delete by emptying", async ({ page }) =>
 
   await test.step("double-clicking empty canvas starts text; clicking away saves it", async () => {
     await page.mouse.dblclick(600, 450);
-    await expect(editor).toHaveCount(1);
-    await page.waitForTimeout(100);
+    await expect(editor).toBeFocused();
     await page.keyboard.type("x");
     await page.mouse.click(800, 600);
     await expect.poll(() => texts().map((r) => r.shape.text)).toEqual(["x"]);

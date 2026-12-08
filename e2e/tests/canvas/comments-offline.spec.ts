@@ -41,7 +41,7 @@ test("comments written offline wait in an outbox, then save in order when the li
     // A shape drawn offline, a thread on it, and a reply to that thread:
     // each needs the one before it on the server.
     await page.keyboard.press("r");
-    await drag(page, [600, 200], [800, 320]);
+    await drag(page, [600, 200], [800, 320], { saved: false });
     await commentOn(page, [700, 260], "Drawn offline");
     const thread = panel.getByRole("article").filter({ hasText: "Drawn offline" });
     await thread.getByRole("textbox", { name: /^Reply on/ }).fill("And a reply");

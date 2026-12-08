@@ -32,9 +32,9 @@ test("edits made while the connection is down are kept, then saved when it's bac
 
   await test.step("drawing offline queues the changes, and says how many", async () => {
     await page.keyboard.press("r");
-    await drag(page, [400, 200], [500, 280]);
+    await drag(page, [400, 200], [500, 280], { saved: false });
     await page.keyboard.press("r");
-    await drag(page, [600, 200], [700, 280]);
+    await drag(page, [600, 200], [700, 280], { saved: false });
     await expect(banner(page)).toContainText("2 changes waiting");
     expect(storedShapes(room.id).length, "not stored yet").toBe(1);
   });
@@ -87,7 +87,7 @@ test("a link that goes quiet without closing is noticed", async ({ page }) => {
   // The heartbeat gives up after 12s of silence.
   await expect(banner(page)).toContainText("Connection lost", { timeout: 20_000 });
   await page.keyboard.press("r");
-  await drag(page, [200, 200], [300, 280]);
+  await drag(page, [200, 200], [300, 280], { saved: false });
   await expect(banner(page)).toContainText("1 change waiting");
 
   link.set("pass");

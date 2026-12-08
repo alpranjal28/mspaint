@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { insertStoredShape } from "../../lib/db";
-import { drag, gotoCanvas, newCanvas, parkPointer, trackErrors } from "../../lib/canvas";
+import { drag, gotoCanvas, newCanvas, parkPointer, settled, trackErrors } from "../../lib/canvas";
 
 /** The zoom level the bar shows, e.g. 125. */
 const shown = async (page: Page) =>
@@ -51,7 +51,7 @@ test("zoom controls: steps, reset, keys and fit", async ({ page }) => {
     for (let i = 0; i < 3; i++) await page.keyboard.press("+"); // to 200%
     await expect.poll(() => shown(page)).toBe(200);
     await parkPointer(page);
-    await page.waitForTimeout(500); // the zoom eases in
+    await settled(page); // the zoom eases in
     // 40px square at 2x: edges about 40px either side of the middle.
     expect(await inkIn(page, 555, 335, 10, 90), "left edge at 2x").toBeGreaterThan(0);
     expect(await inkIn(page, 590, 370, 20, 20), "still empty inside").toBe(0);
@@ -76,7 +76,7 @@ test("zoom controls: steps, reset, keys and fit", async ({ page }) => {
     // 1200x760 screen, 80px margins: min(1040/4002, 600/2402) = 25%.
     await expect.poll(() => shown(page)).toBe(25);
     await parkPointer(page);
-    await page.waitForTimeout(600);
+    await settled(page);
     // Its outline is now on screen: the left edge about 100px from the left.
     expect(await inkIn(page, 90, 300, 30, 100), "left edge visible").toBeGreaterThan(0);
   });
@@ -90,7 +90,7 @@ test("Fit never zooms in past 100%, and centres a small drawing (Shift+1)", asyn
   await page.keyboard.press("r");
   await drag(page, [100, 100], [140, 140]);
   await page.keyboard.press("Shift+Digit1");
-  await page.waitForTimeout(600);
+  await settled(page);
   expect(await shown(page)).toBe(100);
   await page.keyboard.press("Escape");
   await parkPointer(page);

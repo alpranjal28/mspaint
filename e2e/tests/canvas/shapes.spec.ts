@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { storedShapes } from "../../lib/db";
-import { button, drag, isPressed, newCanvas, trackErrors } from "../../lib/canvas";
+import { button, drag, isPressed, newCanvas, settled, trackErrors } from "../../lib/canvas";
 
 test("flowchart shapes and fill styles: drawing, hit-testing, restyling, resizing", async ({ page }) => {
   const errors = trackErrors(page);
@@ -35,7 +35,7 @@ test("flowchart shapes and fill styles: drawing, hit-testing, restyling, resizin
     await page.mouse.click(310, 250); await page.keyboard.press("Delete");
     await expect.poll(() => shapes().length, "inside a solid rect").toBe(5);
     await page.mouse.click(1030, 410); await page.keyboard.press("Delete");
-    await page.waitForTimeout(300);
+    await settled(page); // a wrong erase would be stored by now
     expect(shapes().length, "inside an unfilled triangle: nothing").toBe(5);
     await page.mouse.click(1030, 342); await page.keyboard.press("Delete"); // near the apex edge
     await expect.poll(() => shapes().length, "on the triangle's edge").toBe(4);
@@ -49,6 +49,8 @@ test("flowchart shapes and fill styles: drawing, hit-testing, restyling, resizin
     await page.keyboard.press("Control+z");
     await expect.poll(() => shapes().find((r) => r.shape.kind === "diamond")?.fill).toBe("hatch");
     await page.mouse.click(320, 440); await button(page, "Solid fill").click();
+    // Nothing should change. Style writes are stored ~80ms after they're confirmed: wait past that.
+    await settled(page);
     await page.waitForTimeout(300);
     expect(shapes().find((r) => r.shape.type === "line")?.fill).toBeUndefined();
   });

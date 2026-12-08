@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { createRoom, req, signup } from "../../lib/api";
-import { button, signInContext, trackErrors } from "../../lib/canvas";
+import { button, settled, signInContext, trackErrors } from "../../lib/canvas";
 import { storedShapes } from "../../lib/db";
 
 test("a viewer's canvas has no drawing tools, and a promotion brings them back", async ({ page }) => {
@@ -31,7 +31,7 @@ test("a viewer's canvas has no drawing tools, and a promotion brings them back",
     await page.mouse.down();
     await page.mouse.move(600, 450, { steps: 8 });
     await page.mouse.up();
-    await page.waitForTimeout(500);
+    await settled(page); // a viewer sends nothing: nothing waits to be saved
     expect(storedShapes(room.id)).toEqual([]);
   });
 

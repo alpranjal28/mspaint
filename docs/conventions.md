@@ -710,7 +710,27 @@ in `turbo.json`.
 - `lib/canvas.ts`: `newCanvas(page, { toolLock, gridSnap })` makes an owner
   and a room, signs the browser context in and opens the canvas. Other pages
   in the same context (a "viewer" tab) are signed in too. Also `drag()`,
-  `stroke()`, `pixel()`, `button()`, `isPressed()`.
+  `stroke()`, `pixel()`, `button()`, `isPressed()`, and `settled()`.
+
+**Waiting for the board.** The canvas element carries its state, for tests
+and nothing else:
+
+| Attribute | Meaning |
+| --- | --- |
+| `data-loaded="1"` | The stored shapes are loaded and drawn. |
+| `data-moving="1"` | The camera is still easing (zoom, fit, pan, following). Gone once it lands. |
+| `data-unsaved` | How many of your changes the server hasn't confirmed yet. `"0"` when none. |
+
+`settled(page)` waits for all three: loaded, still, nothing unconfirmed.
+`gotoCanvas()`, `drag()` and `stroke()` end with it, so most tests never
+call it. Call it after a zoom key, Fit or Undo, and before checking that
+something did **not** happen (a viewer's drag, a tap that shouldn't draw).
+Pass `{ saved: false }` when the page is offline on purpose, since its
+changes stay unconfirmed. To `drag()`, pass the same option.
+
+Confirmed isn't always stored. Draws and erases are written before the
+echo, but moves and style changes are written about 80ms after it, so
+check those in the database with `expect.poll`.
 
 **Rules for writing tests:**
 
@@ -718,6 +738,10 @@ in `turbo.json`.
   `@e2e.mspaint.test` email domain, and global teardown deletes all of them
   (with their rooms and shapes) after each run. Never point the tests at a
   database you care about.
+- Don't wait for a fixed time when something can be watched: `settled()`,
+  `toBeFocused()`, `expect.poll`. Fixed waits are only for proving that
+  nothing arrives (a message never relayed, a style change never written),
+  and there wait past the ~80ms save delay.
 - Saves are debounced on the server. Check the database with `expect.poll`,
   not a single read, unless you're checking that something did **not**
   happen.
@@ -728,8 +752,8 @@ in `turbo.json`.
   drawn on the other user's canvas, and its label can sit on the pixel.
 - Pass `{ toolLock: true }` when a test draws several shapes in a row with
   one tool. By default the app switches to Select after each shape.
-- The text editor takes focus just after it opens: wait about 100ms before
-  typing into it.
+- The text editor takes focus just after it opens: `await
+  expect(editor).toBeFocused()` before typing into it.
 - Finish canvas tests with `expect(errors).toEqual([])` from `trackErrors(page)`.
 
 ## Git

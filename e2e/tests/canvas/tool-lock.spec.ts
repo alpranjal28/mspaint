@@ -19,7 +19,7 @@ test("tool lock: hand over to Select after a shape, unless locked", async ({ pag
     expect(await isPressed(page, "Select"), "arrow too").toBe(true);
     await page.keyboard.press("t");
     await page.mouse.click(500, 500);
-    await page.waitForTimeout(150); // the editor takes focus just after opening
+    await expect(page.locator("textarea")).toBeFocused(); // it takes focus just after opening
     await page.keyboard.type("hi");
     await page.keyboard.press("Escape");
     await expect.poll(() => shapes().some((r) => r.shape.type === "text")).toBe(true);

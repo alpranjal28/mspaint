@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { storedShapes } from "../../lib/db";
-import { button, drag, isPressed, newCanvas, parkPointer, pixel, trackErrors } from "../../lib/canvas";
+import { button, drag, isPressed, newCanvas, parkPointer, pixel, settled, trackErrors } from "../../lib/canvas";
 
 test("sticky notes: one click places a note, ready to type", async ({ page }) => {
   const errors = trackErrors(page);
@@ -56,7 +56,7 @@ test("sticky notes: one click places a note, ready to type", async ({ page }) =>
   });
 
   await test.step("a note moves by its middle, and Enter edits its text", async () => {
-    await page.waitForTimeout(500);
+    await settled(page);
     await drag(page, [400, 380], [450, 430]);
     await expect.poll(() => notes()[0]?.shape.x).toBe(350);
     await page.keyboard.press("Enter");

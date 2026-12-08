@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { storedShapes } from "../../lib/db";
-import { button, drag, gotoCanvas, isPressed, newCanvas, pixel, trackErrors } from "../../lib/canvas";
+import { button, drag, gotoCanvas, isPressed, newCanvas, pixel, settled, trackErrors } from "../../lib/canvas";
 
 const onGrid = (v: number) => Math.abs(v / 24 - Math.round(v / 24)) < 1e-6;
 
@@ -15,7 +15,7 @@ test("snapping: to other shapes, to the grid, and Alt to skip", async ({ page })
     await page.keyboard.press("h");
     await drag(page, [600, 400], [650, 430]);
     expect(await dots()).not.toBe(before);
-    await page.waitForTimeout(500); // let the pan settle
+    await settled(page); // let the pan settle
   });
 
   let off = { x: 0, y: 0 }; // screen minus world, after the pan

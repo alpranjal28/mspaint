@@ -24,13 +24,31 @@ export async function signInContext(context: BrowserContext, user: TestUser, opt
   );
 }
 
-/** Opens a room's canvas and waits until it's drawn and connected. */
+/**
+ * Waits until the board has caught up: its shapes are loaded, the view has
+ * stopped easing, and nothing is waiting to be saved (the server has
+ * confirmed every write). Game keeps these on the <canvas> as data-loaded,
+ * data-moving and data-unsaved.
+ *
+ * Draws and erases are stored before the server confirms them, so after
+ * this the database has them (or, for a test that nothing was drawn, it
+ * never will). Moves and style changes are confirmed as soon as the server
+ * takes them and written about 80ms later: read those with expect.poll.
+ * Offline on purpose, pass saved: false.
+ */
+export async function settled(page: Page, { saved = true }: { saved?: boolean } = {}) {
+  const canvas = page.locator("canvas");
+  await expect(canvas).toHaveAttribute("data-loaded", "1");
+  await expect(canvas).not.toHaveAttribute("data-moving", "1");
+  if (saved) await expect(canvas).toHaveAttribute("data-unsaved", "0");
+}
+
+/** Opens a room's canvas and waits until it's connected (Undo shows) and its shapes are in. */
 export async function gotoCanvas(page: Page, roomId: number) {
   await page.goto(`/room/${roomId}`);
   await page.locator("canvas").waitFor();
   await expect(page.locator("button[aria-label='Undo']:visible")).toBeVisible();
-  // Existing shapes load over HTTP after the canvas mounts.
-  await page.waitForTimeout(600);
+  await settled(page);
 }
 
 /** A fresh owner and room, with the page open on its canvas. */
@@ -53,7 +71,13 @@ type Pt = { x: number; y: number } | [number, number];
 const xy = (p: Pt) => (Array.isArray(p) ? { x: p[0], y: p[1] } : p);
 
 /** Presses, moves in steps and releases: a drawing or dragging gesture. */
-export async function drag(page: Page, from: Pt, to: Pt, opts: { steps?: number; modifiers?: string[] } = {}) {
+export async function drag(
+  page: Page,
+  from: Pt,
+  to: Pt,
+  /** saved: false when the link is down on purpose, so the change can't be saved yet. */
+  opts: { steps?: number; modifiers?: string[]; saved?: boolean } = {}
+) {
   const a = xy(from);
   const b = xy(to);
   for (const m of opts.modifiers ?? []) await page.keyboard.down(m);
@@ -62,8 +86,7 @@ export async function drag(page: Page, from: Pt, to: Pt, opts: { steps?: number;
   await page.mouse.move(b.x, b.y, { steps: opts.steps ?? 8 });
   await page.mouse.up();
   for (const m of opts.modifiers ?? []) await page.keyboard.up(m);
-  // Let the debounced save and the re-render land.
-  await page.waitForTimeout(300);
+  await settled(page, { saved: opts.saved });
 }
 
 /** Draws a freehand stroke through the given points. */
@@ -72,7 +95,7 @@ export async function stroke(page: Page, points: [number, number][], steps = 6) 
   await page.mouse.down();
   for (const p of points.slice(1)) await page.mouse.move(p[0], p[1], { steps });
   await page.mouse.up();
-  await page.waitForTimeout(300);
+  await settled(page);
 }
 
 /** The canvas pixel (RGBA, unpremultiplied) at a CSS-pixel position. */

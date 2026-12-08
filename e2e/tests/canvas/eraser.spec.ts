@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { insertStoredShape, storedShapes } from "../../lib/db";
-import { button, drag, gotoCanvas, newCanvas, trackErrors } from "../../lib/canvas";
+import { button, drag, gotoCanvas, newCanvas, settled, trackErrors } from "../../lib/canvas";
 
 const dot = (id: string, x: number, y: number) => ({
   id, function: "draw", color: "#FFFFFF", strokeWidth: 2, timestamp: 1,
@@ -14,7 +14,7 @@ test("taps don't leave invisible shapes behind", async ({ page }) => {
     await page.keyboard.press(key);
     await page.mouse.click(300 + key.charCodeAt(0), 300);
   }
-  await page.waitForTimeout(400);
+  await settled(page);
   expect(storedShapes(room.id), "shape-tool taps").toHaveLength(0);
   await page.keyboard.press("p");
   await page.mouse.click(500, 400);
@@ -52,7 +52,7 @@ test("the eraser reaches around the pointer, along the whole swipe, at any zoom"
   await test.step("zoomed out, the reach is still 10 screen px", async () => {
     await page.keyboard.press("-");
     await page.keyboard.press("-"); // 50%: the dot at world (600,600) is near screen (600,570)
-    await page.waitForTimeout(500);
+    await settled(page);
     // Centre-anchored zoom: screen = 600 + (600-600)*0.5, 380 + (600-380)*0.5 = (600, 490).
     await drag(page, [560, 498], [640, 498], { steps: 10 }); // 8 screen px away
     await expect.poll(ids).toEqual([]);

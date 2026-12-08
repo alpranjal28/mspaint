@@ -274,6 +274,11 @@ export class Game {
     private onRoomEvent?: (event: { type: string; [key: string]: unknown }) => void
   ) {
     this.canvas = canvas;
+    // State on the canvas, for tests and tools: data-loaded once the room's
+    // shapes are in, data-moving while the view eases, data-unsaved.
+    delete canvas.dataset.loaded;
+    delete canvas.dataset.moving;
+    canvas.dataset.unsaved = "0";
     this.ctx = canvas.getContext("2d")!;
     this.conn = conn;
     this.images = new ImageStore(roomId, {
@@ -327,6 +332,8 @@ export class Game {
     }
     this.loading = false;
     this.erasedWhileLoading.clear();
+    // For tests and tools: the room's shapes are in (see "State on the canvas").
+    if (!this.disposed) this.canvas.dataset.loaded = "1";
   }
 
   private mergeLoaded(page: Payload[]) {
@@ -2763,6 +2770,8 @@ export class Game {
 
   /** Tells the UI how saving is going (only when that changes). */
   private emitSync() {
+    // For tests and tools: writes and uploads still to be saved.
+    this.canvas.dataset.unsaved = String(this.unsaved);
     const stale = this.outbox.stale;
     const pending = this.unsaved;
     const key = `${pending}:${stale}:${this.resyncing}`;
@@ -3003,7 +3012,16 @@ export class Game {
       this.drawing.active ||
       this.canvasDrag.active
     ) {
+      this.canvas.dataset.moving = "1";
       this.frame = requestAnimationFrame(this.animate);
+    } else if (this.canvas.dataset.moving) {
+      // Close enough: land exactly on the target, so where the view ends up
+      // doesn't depend on how many frames it took.
+      this.current.scale = this.target.scale;
+      this.current.x = this.target.x;
+      this.current.y = this.target.y;
+      this.render();
+      delete this.canvas.dataset.moving;
     }
   };
 
