@@ -276,6 +276,20 @@ Re-center, Export, Live.
   your own (wheel, Hand, pinch, zoom buttons, Fit, Re-center), or when they
   leave.
 
+### View only
+
+- A viewer gets Hand and Laser only: no shape tools, eraser, lock, undo,
+  redo, layer order or grid. A "View only" badge (Eye icon) sits where the
+  tools were; its tooltip says what they can do. Following, zoom, the laser
+  and Export still work.
+- Shortcuts for drawing tools do nothing; `Esc` still works.
+- When the owner changes the role, the canvas switches live (within about
+  2s), with no reload. Dropping to view-only ends whatever was in progress.
+- The owner sees both codes on the room card ("Can edit" and "View only")
+  and in Members, where each person has an Edit / View switch, pending
+  requests included ("Asked to view").
+- The live join prompt says "wants to view this room" for view-only requests.
+
 ### Touch
 
 - One finger acts as the mouse, with whatever tool is active.

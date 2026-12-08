@@ -26,6 +26,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
   const gate = useRequireAuth();
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const [phase, setPhase] = useState<Phase>("connecting");
+  const [role, setRole] = useState<"editor" | "viewer">("editor");
   const [attempt, setAttempt] = useState(0);
   const [loadingText, setLoadingText] = useState(MESSAGES[0]!);
 
@@ -55,7 +56,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
       // Only show the canvas once the server has accepted us into the room.
       // (Game replaces this handler once the canvas mounts.)
       ws.onmessage = (e) => {
-        let data: { type?: string; roomId?: unknown };
+        let data: { type?: string; roomId?: unknown; role?: unknown };
         try {
           data = JSON.parse(e.data);
         } catch {
@@ -63,6 +64,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
         }
         if (Number(data.roomId) !== roomId) return;
         if (data.type === "subscribed") {
+          setRole(data.role === "viewer" ? "viewer" : "editor");
           setSocket(ws);
           setPhase("open");
         } else if (data.type === "subscribe-pending") {
@@ -95,7 +97,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
     };
   }, [gate, roomId, attempt]);
 
-  if (socket && phase === "open") return <Canvas roomId={roomId} socket={socket} />;
+  if (socket && phase === "open") return <Canvas roomId={roomId} socket={socket} initialRole={role} />;
 
   return (
     <div className="bg-dots-dark grid h-screen place-items-center px-6 text-white">

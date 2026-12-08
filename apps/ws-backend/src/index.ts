@@ -58,8 +58,14 @@ const userMap = new Map<
     username: string;
     /** The last view this connection reported, per room (for following). */
     viewports: Map<number, Viewport>;
+    /** Per room: may this connection draw? Viewers' writes are dropped. */
+    roles: Map<number, Role>;
   }
 >();
+
+type Role = "editor" | "viewer";
+/** Owners always edit; members as stored ("viewer" or anything else). */
+const roleOf = (stored: string | null | undefined): Role => (stored === "viewer" ? "viewer" : "editor");
 
 /** What part of the canvas a client is looking at. Relayed, never stored. */
 type Viewport = { x: number; y: number; scale: number; width: number; height: number };
@@ -99,18 +105,20 @@ function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
 async function roomAccess(
   userId: string,
   roomId: number
-): Promise<"approved" | "pending" | null> {
+): Promise<{ status: "approved" | "pending"; role: Role } | null> {
   const room = await prismaClient.room.findUnique({
     where: { id: roomId },
     select: {
       adminId: true,
-      participants: { where: { userId }, select: { status: true } },
+      participants: { where: { userId }, select: { status: true, role: true } },
     },
   });
   if (!room) return null;
-  if (room.adminId === userId) return "approved";
-  const status = room.participants[0]?.status;
-  return status === "approved" || status === "pending" ? status : null;
+  if (room.adminId === userId) return { status: "approved", role: "editor" };
+  const p = room.participants[0];
+  return p && (p.status === "approved" || p.status === "pending")
+    ? { status: p.status, role: roleOf(p.role) }
+    : null;
 }
 
 function send(ws: WebSocket, payload: object) {
@@ -120,13 +128,14 @@ function send(ws: WebSocket, payload: object) {
 // Connections sitting on the "waiting for the owner" screen, per room.
 const waitingMap = new Map<number, Set<WebSocket>>();
 
-function admit(ws: WebSocket, roomId: number) {
+function admit(ws: WebSocket, roomId: number, role: Role) {
   const user = userMap.get(ws);
   if (!user) return;
   if (!roomMap.has(roomId)) roomMap.set(roomId, new Set());
   roomMap.get(roomId)!.add(ws);
   user.rooms.add(roomId);
-  send(ws, { type: "subscribed", roomId });
+  user.roles.set(roomId, role);
+  send(ws, { type: "subscribed", roomId, role });
   announceJoin(ws, roomId);
   lastRequestsSent.delete(roomId); // owner may have just arrived: resend requests
 }
@@ -155,6 +164,7 @@ async function syncMemberships() {
         select: {
           userId: true,
           status: true,
+          role: true,
           joinedAt: true,
           user: { select: { username: true } },
         },
@@ -172,6 +182,10 @@ async function syncMemberships() {
         : []
     );
     const pending = room ? room.participants.filter((p) => p.status === "pending") : [];
+    const roleFor = (userId: string): Role =>
+      room?.adminId === userId
+        ? "editor"
+        : roleOf(room?.participants.find((p) => p.userId === userId)?.role);
 
     // Removed members (or a deleted room): cut the live connection.
     for (const ws of [...(roomMap.get(roomId) ?? [])]) {
@@ -184,13 +198,24 @@ async function syncMemberships() {
       ws.close(4003, "access revoked");
     }
 
+    // Role changes reach open canvases: they switch to view-only or back.
+    for (const ws of roomMap.get(roomId) ?? []) {
+      const user = userMap.get(ws);
+      if (!user) continue;
+      const role = roleFor(user.userId);
+      if (user.roles.get(roomId) !== role) {
+        user.roles.set(roomId, role);
+        send(ws, { type: "role", roomId, role });
+      }
+    }
+
     // Waiting requesters: let them in once approved, turn them away if denied.
     for (const ws of [...(waitingMap.get(roomId) ?? [])]) {
       const user = userMap.get(ws);
       if (!user) continue;
       if (approved.has(user.userId)) {
         waitingMap.get(roomId)?.delete(ws);
-        admit(ws, roomId);
+        admit(ws, roomId, roleFor(user.userId));
       } else if (!pending.some((p) => p.userId === user.userId)) {
         waitingMap.get(roomId)?.delete(ws);
         send(ws, { type: "subscribe-error", roomId, message: "The owner declined your request" });
@@ -202,6 +227,7 @@ async function syncMemberships() {
       const requests = pending.map((p) => ({
         userId: p.userId,
         username: p.user.username,
+        role: roleOf(p.role),
         requestedAt: p.joinedAt.toISOString(),
       }));
       const signature = JSON.stringify(requests);
@@ -278,6 +304,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     connId: randomUUID(),
     username: "Someone",
     viewports: new Map<number, Viewport>(),
+    roles: new Map<number, Role>(),
     lastLaserAt: 0,
     messages: newMessageBucket(),
     writes: newWriteBucket(),
@@ -316,14 +343,14 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       const access = Number.isInteger(roomId)
         ? await roomAccess(userId, roomId)
         : null;
-      if (access === "pending") {
+      if (access?.status === "pending") {
         // Hold the connection; syncMemberships admits it once approved.
         if (!waitingMap.has(roomId)) waitingMap.set(roomId, new Set());
         waitingMap.get(roomId)!.add(ws);
         send(ws, { type: "subscribe-pending", roomId });
         return;
       }
-      if (access !== "approved") {
+      if (access?.status !== "approved") {
         ws.send(
           JSON.stringify({
             type: "subscribe-error",
@@ -334,8 +361,8 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         console.log("User", userId, "denied subscribe to room", roomId);
         return;
       }
-      admit(ws, roomId);
-      console.log("User", userId, "subscribed to room", roomId);
+      admit(ws, roomId, access.role);
+      console.log("User", userId, "subscribed to room", roomId, "as", access.role);
       return;
     }
     if (parsedData.type === "unsubscribe") {
@@ -345,6 +372,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       announceLeave(ws, roomId);
       roomMap.get(roomId)?.delete(ws);
       connection.rooms.delete(roomId);
+      connection.roles.delete(roomId);
       console.log("User", userId, "unsubscribed from room", roomId);
       return;
     }
@@ -430,8 +458,9 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     if (parsedData.type === "chat") {
       const roomId = Number(parsedData.roomId);
       // Writes (draw/move/erase/un-erase) only into rooms this connection
-      // was allowed to subscribe to.
+      // was allowed to subscribe to, and only by editors.
       if (!connection.rooms.has(roomId)) return;
+      if (connection.roles.get(roomId) !== "editor") return;
       const messageContent = parsedData.message;
       if (typeof messageContent !== "string") return;
       let shapeId, action;

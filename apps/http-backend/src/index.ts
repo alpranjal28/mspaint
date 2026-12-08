@@ -244,22 +244,14 @@ app.post("/room", middleware, async (req, res) => {
       return;
     }
 
-    // Generate a unique share code
-    let shareCode: string;
-    while (true) {
-      shareCode = generateShareCode();
-      const exists = await prismaClient.room.findUnique({
-        where: { shareCode },
-      });
-      if (!exists) break;
-    }
-
-    // create room
+    const shareCode = await uniqueCode();
+    const viewCode = await uniqueCode();
     const room = await prismaClient.room.create({
       data: {
-        adminId: req.user.userId, //admin of the room created is current user
+        adminId: req.user.userId, // the creator owns the room
         slug: parsedData.data.name,
         shareCode,
+        viewCode,
       },
     });
 
@@ -275,6 +267,31 @@ app.post("/room", middleware, async (req, res) => {
 // or denies the request; until then the requester only sees a waiting screen.
 const DENY_COOLDOWN_MS = 10 * 60 * 1000;
 
+/** Roles as the API names them; stored as "member" / "viewer". */
+type Role = "editor" | "viewer";
+const roleOf = (stored: string | null | undefined): Role => (stored === "viewer" ? "viewer" : "editor");
+const storedRole = (role: Role) => (role === "viewer" ? "viewer" : "member");
+
+/** A code no room uses yet, as either its edit or its view-only code. */
+async function uniqueCode(): Promise<string> {
+  for (;;) {
+    const code = generateShareCode();
+    const taken = await prismaClient.room.findFirst({
+      where: { OR: [{ shareCode: code }, { viewCode: code }] },
+      select: { id: true },
+    });
+    if (!taken) return code;
+  }
+}
+
+/** Rooms from before view-only access get their view code on first use. */
+async function ensureViewCode(room: { id: number; viewCode: string | null }): Promise<string> {
+  if (room.viewCode) return room.viewCode;
+  const viewCode = await uniqueCode();
+  await prismaClient.room.update({ where: { id: room.id }, data: { viewCode } });
+  return viewCode;
+}
+
 const joinLimit = rateLimit(limits.joinUser, (req) => `user:${req.user.userId}`, "join attempts");
 app.post("/room/join", middleware, joinLimit, async (req, res) => {
   try {
@@ -285,13 +302,15 @@ app.post("/room/join", middleware, joinLimit, async (req, res) => {
     }
 
     const userId = req.user.userId;
-    const room = await prismaClient.room.findUnique({
-      where: { shareCode: code },
+    const room = await prismaClient.room.findFirst({
+      where: { OR: [{ shareCode: code }, { viewCode: code }] },
     });
     if (!room) {
       res.status(404).json({ message: "No room with that code" });
       return;
     }
+    // The code decides what's asked for; the owner can change it later.
+    const role: Role = room.viewCode === code ? "viewer" : "editor";
     if (room.adminId === userId) {
       res.status(400).json({ message: "That's your own room" });
       return;
@@ -305,7 +324,14 @@ app.post("/room/join", middleware, joinLimit, async (req, res) => {
       return;
     }
     if (existing?.status === "pending") {
-      res.json({ message: "Request already sent", roomId: room.id, status: "pending" });
+      // Asking again with the other code changes what's asked for.
+      if (roleOf(existing.role) !== role) {
+        await prismaClient.roomParticipant.update({
+          where: { id: existing.id },
+          data: { role: storedRole(role) },
+        });
+      }
+      res.json({ message: "Request already sent", roomId: room.id, status: "pending", role });
       return;
     }
     if (
@@ -322,11 +348,11 @@ app.post("/room/join", middleware, joinLimit, async (req, res) => {
     // New request, or a fresh one after the cooldown.
     await prismaClient.roomParticipant.upsert({
       where: { userId_roomId: { userId, roomId: room.id } },
-      create: { userId, roomId: room.id, status: "pending" },
-      update: { status: "pending", deniedAt: null, joinedAt: new Date() },
+      create: { userId, roomId: room.id, status: "pending", role: storedRole(role) },
+      update: { status: "pending", deniedAt: null, joinedAt: new Date(), role: storedRole(role) },
     });
 
-    res.json({ message: "Request sent", roomId: room.id, status: "pending" });
+    res.json({ message: "Request sent", roomId: room.id, status: "pending", role });
   } catch (error) {
     console.error("Join room error:", error);
     res.status(500).json({ message: "Failed to join room" });
@@ -344,6 +370,7 @@ app.get("/rooms", middleware, async (req, res) => {
         id: true,
         slug: true,
         shareCode: true,
+        viewCode: true,
         createdAt: true,
         participants: { select: { status: true } },
       },
@@ -355,17 +382,21 @@ app.get("/rooms", middleware, async (req, res) => {
       where: { userId, status: { in: ["approved", "pending"] } },
       select: {
         status: true,
+        role: true,
         joinedAt: true,
         room: { select: { id: true, slug: true } },
       },
       orderBy: { joinedAt: "desc" },
     });
 
+    const viewCodes = await Promise.all(ownedRooms.map((room) => ensureViewCode(room)));
     const rooms = [
-      ...ownedRooms.map((room: (typeof ownedRooms)[0]) => ({
+      ...ownedRooms.map((room: (typeof ownedRooms)[0], i: number) => ({
         id: room.id,
         name: room.slug,
         shareCode: room.shareCode || null,
+        viewCode: viewCodes[i],
+        role: "editor" as Role,
         createdAt: room.createdAt.toISOString(),
         isOwner: true,
         pendingCount: room.participants.filter((p: { status: string }) => p.status === "pending").length,
@@ -377,6 +408,7 @@ app.get("/rooms", middleware, async (req, res) => {
         joinedAt: m.joinedAt.toISOString(),
         isOwner: false,
         status: m.status,
+        role: roleOf(m.role),
       })),
     ];
 
@@ -559,6 +591,7 @@ app.get("/room/:roomId/members", middleware, async (req, res) => {
       select: {
         userId: true,
         status: true,
+        role: true,
         joinedAt: true,
         user: { select: { username: true } },
       },
@@ -569,6 +602,7 @@ app.get("/room/:roomId/members", middleware, async (req, res) => {
         userId: p.userId,
         username: p.user.username,
         status: p.status,
+        role: roleOf(p.role),
         since: p.joinedAt.toISOString(),
       })),
     });
@@ -631,17 +665,52 @@ app.post("/room/:roomId/share-code/reset", middleware, async (req, res) => {
   try {
     const roomId = await requireOwnedRoom(req, res);
     if (roomId === null) return;
-    let shareCode: string;
-    while (true) {
-      shareCode = generateShareCode();
-      const taken = await prismaClient.room.findUnique({ where: { shareCode } });
-      if (!taken) break;
-    }
+    const shareCode = await uniqueCode();
     await prismaClient.room.update({ where: { id: roomId }, data: { shareCode } });
     res.json({ shareCode });
   } catch (error) {
     console.error("Reset share code error:", error);
     res.status(500).json({ message: "Failed to reset share code" });
+  }
+});
+
+// Issue a new view-only code; the old one stops working immediately.
+app.post("/room/:roomId/view-code/reset", middleware, async (req, res) => {
+  try {
+    const roomId = await requireOwnedRoom(req, res);
+    if (roomId === null) return;
+    const viewCode = await uniqueCode();
+    await prismaClient.room.update({ where: { id: roomId }, data: { viewCode } });
+    res.json({ viewCode });
+  } catch (error) {
+    console.error("Reset view code error:", error);
+    res.status(500).json({ message: "Failed to reset view-only code" });
+  }
+});
+
+// Let a member (or someone asking) edit, or only view. Open canvases switch
+// within a couple of seconds.
+app.post("/room/:roomId/members/:userId/role", middleware, async (req, res) => {
+  try {
+    const roomId = await requireOwnedRoom(req, res);
+    if (roomId === null) return;
+    const role = req.body?.role;
+    if (role !== "editor" && role !== "viewer") {
+      res.status(400).json({ message: "Role must be editor or viewer" });
+      return;
+    }
+    const result = await prismaClient.roomParticipant.updateMany({
+      where: { roomId, userId: req.params.userId, status: { in: ["approved", "pending"] } },
+      data: { role: storedRole(role) },
+    });
+    if (result.count === 0) {
+      res.status(404).json({ message: "That user isn't a member" });
+      return;
+    }
+    res.json({ message: "Role updated", role });
+  } catch (error) {
+    console.error("Change role error:", error);
+    res.status(500).json({ message: "Failed to change role" });
   }
 });
 

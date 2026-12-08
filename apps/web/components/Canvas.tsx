@@ -19,6 +19,7 @@ import {
   Redo2,
   BringToFront,
   Download,
+  Eye,
   Plus,
   Scan,
   SendToBack,
@@ -481,13 +482,24 @@ function StylePanel({
 const PANEL =
   "flex items-center gap-1 rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur";
 
+// What a view-only member gets: look around, and point.
+const VIEW_TOOLS = new Set<Tools>([Tools.Hand, Tools.Laser]);
+
 export default function Canvas({
   roomId,
   socket,
+  initialRole = "editor",
 }: {
   roomId: number;
   socket: WebSocket;
+  /** From the server's "subscribed"; it can change live ("role" messages). */
+  initialRole?: "editor" | "viewer";
 }) {
+  const [role, setRole] = useState(initialRole);
+  const readOnly = role === "viewer";
+  // For the shortcut handler, which is registered once.
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selectedTool, setSelectedTool] = useState<Tools>(Tools.Hand);
   const [game, setGame] = useState<Game>();
@@ -580,11 +592,13 @@ export default function Canvas({
         return;
       }
       if (e.key.toLowerCase() === "q") {
+        if (readOnlyRef.current) return;
         e.preventDefault();
         toggleLock();
         return;
       }
       const tool = TOOL_BY_KEY.get(e.key.toLowerCase());
+      if (tool && readOnlyRef.current && !VIEW_TOOLS.has(tool)) return;
       if (tool) {
         e.preventDefault();
         setSelectedTool(tool);
@@ -613,7 +627,26 @@ export default function Canvas({
     game?.setStyle(fill === "none" ? { fillColor: c, fill: "solid" } : { fillColor: c });
   };
   const showStyle =
-    selectedTool !== Tools.Hand && selectedTool !== Tools.Eraser && selectedTool !== Tools.Laser;
+    !readOnly &&
+    selectedTool !== Tools.Hand &&
+    selectedTool !== Tools.Eraser &&
+    selectedTool !== Tools.Laser;
+
+  // View-only: the canvas refuses edits, and the tools that make them go.
+  useEffect(() => {
+    game?.setReadOnly(readOnly);
+    if (readOnly) setSelectedTool((t) => (VIEW_TOOLS.has(t) ? t : Tools.Hand));
+  }, [game, readOnly]);
+  const allowed = (defs: ToolDef[]) => (readOnly ? defs.filter((d) => VIEW_TOOLS.has(d.tool)) : defs);
+  const viewOnlyBadge = readOnly && (
+    <span
+      className="flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium text-white/70"
+      title="You can look around, follow people, point with the laser and export. The owner can let you edit."
+    >
+      <Eye className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      View only
+    </span>
+  );
   // Select tool too: it restyles the selection, which may hold shapes.
   const showFill = SHAPE_TOOL_SET.has(selectedTool) || selectedTool === Tools.Interact;
 
@@ -645,6 +678,8 @@ export default function Canvas({
             setSelectedTool(event.tool as Tools);
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
+          } else if (event.type === "role") {
+            setRole(event.role === "viewer" ? "viewer" : "editor");
           } else if (event.type === "presence") {
             setPresence(event.users as PresenceUser[]);
             setFollowing((event.following as string | null) ?? null);
@@ -713,35 +748,64 @@ export default function Canvas({
       {/* Tools: mobile (top) */}
       <div className={`fixed left-0 right-0 top-4 z-20 flex justify-center pl-16 pr-3 transition-opacity duration-200 select-none sm:hidden ${fade}`}>
         <div className={`${PANEL} scrollbar-hide max-w-full overflow-x-auto`}>
-          {DRAW_TOOLS.map((d) => tool(d))}
-          <Divider />
-          {SHAPE_TOOLS.map((d) => tool(d))}
+          {readOnly ? (
+            <>
+              {viewOnlyBadge}
+              <Divider />
+              {allowed(DRAW_TOOLS).map((d) => tool(d))}
+            </>
+          ) : (
+            <>
+              {DRAW_TOOLS.map((d) => tool(d))}
+              <Divider />
+              {SHAPE_TOOLS.map((d) => tool(d))}
+            </>
+          )}
         </div>
       </div>
 
       {/* Navigation tools: mobile (right edge) */}
       <div className={`fixed bottom-0 right-3 top-0 z-20 flex items-center transition-opacity duration-200 select-none sm:hidden ${fade}`}>
         <div className={`${PANEL} flex-col`}>
-          <LockButton locked={toolLocked} onToggle={toggleLock} />
-          <Divider vertical />
-          {NAV_TOOLS.map((d) => tool(d))}
-          <Divider vertical />
-          {ERASE_TOOLS.map((d) => tool(d))}
+          {!readOnly && (
+            <>
+              <LockButton locked={toolLocked} onToggle={toggleLock} />
+              <Divider vertical />
+            </>
+          )}
+          {allowed(NAV_TOOLS).map((d) => tool(d))}
+          {!readOnly && (
+            <>
+              <Divider vertical />
+              {ERASE_TOOLS.map((d) => tool(d))}
+            </>
+          )}
         </div>
       </div>
 
       {/* Tools: desktop */}
       <div className={`fixed left-0 right-0 top-6 z-20 hidden justify-center transition-opacity duration-200 select-none sm:flex ${fade}`}>
         <div className={`${PANEL} scrollbar-hide max-w-[calc(100%-10rem)] overflow-x-auto`}>
-          <LockButton locked={toolLocked} onToggle={toggleLock} />
-          <Divider />
-          {NAV_TOOLS.map((d) => tool(d, true))}
-          <Divider />
-          {DRAW_TOOLS.map((d) => tool(d, true))}
-          <Divider />
-          {SHAPE_TOOLS.map((d) => tool(d, true))}
-          <Divider />
-          {ERASE_TOOLS.map((d) => tool(d, true))}
+          {readOnly ? (
+            <>
+              {viewOnlyBadge}
+              <Divider />
+              {allowed(NAV_TOOLS).map((d) => tool(d, true))}
+              {allowed(DRAW_TOOLS).map((d) => tool(d, true))}
+            </>
+          ) : (
+            <>
+              <LockButton locked={toolLocked} onToggle={toggleLock} />
+              <Divider />
+              {NAV_TOOLS.map((d) => tool(d, true))}
+              <Divider />
+              {DRAW_TOOLS.map((d) => tool(d, true))}
+              <Divider />
+              {SHAPE_TOOLS.map((d) => tool(d, true))}
+              <Divider />
+              {ERASE_TOOLS.map((d) => tool(d, true))}
+            </>
+          )}
         </div>
       </div>
 
@@ -789,24 +853,28 @@ export default function Canvas({
         <div
           className={`${PANEL.replace("gap-1", "gap-0.5 md:gap-1").replace("p-1.5", "p-1 md:p-1.5")} max-w-[calc(100vw-2rem)] overflow-x-auto [scrollbar-width:none]`}
         >
-          {selectionCount > 0 && selectedTool === Tools.Interact && (
+          {!readOnly && selectionCount > 0 && selectedTool === Tools.Interact && (
             <>
               <ActionButton onClick={() => game?.bringToFront()} label="To front" icon={BringToFront} />
               <ActionButton onClick={() => game?.sendToBack()} label="To back" icon={SendToBack} />
               <Divider />
             </>
           )}
-          <ActionButton onClick={() => game?.undo()} label="Undo" icon={Undo2} />
-          <ActionButton onClick={() => game?.redo()} label="Redo" icon={Redo2} />
-          <Divider />
-          <ActionButton
-            onClick={toggleGrid}
-            label="Grid"
-            title="Snap to grid (Ctrl+'). Hold Alt to snap nothing."
-            icon={Grid3x3}
-            pressed={gridSnap}
-            className="hidden md:flex"
-          />
+          {!readOnly && (
+            <>
+              <ActionButton onClick={() => game?.undo()} label="Undo" icon={Undo2} />
+              <ActionButton onClick={() => game?.redo()} label="Redo" icon={Redo2} />
+              <Divider />
+              <ActionButton
+                onClick={toggleGrid}
+                label="Grid"
+                title="Snap to grid (Ctrl+'). Hold Alt to snap nothing."
+                icon={Grid3x3}
+                pressed={gridSnap}
+                className="hidden md:flex"
+              />
+            </>
+          )}
           <ZoomControls
             percent={zoomPercent}
             onZoomIn={() => game?.zoomIn()}

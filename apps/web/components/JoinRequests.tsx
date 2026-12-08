@@ -6,6 +6,8 @@ import { authedRequest, errorMessage } from "../src/lib/auth";
 export interface JoinRequest {
   userId: string;
   username: string;
+  /** Asked with the view-only code: approving lets them look, not draw. */
+  role?: "editor" | "viewer";
   requestedAt: string;
 }
 
@@ -42,7 +44,8 @@ export function JoinRequests({
 
   return (
     <div
-      className="fixed right-4 top-20 z-30 w-72 space-y-2 sm:right-6 sm:top-24"
+      // Below the presence avatars (see Canvas), which share the top right.
+      className="fixed right-4 top-32 z-30 w-72 space-y-2 sm:right-6 sm:top-36 xl:top-24"
       role="region"
       aria-label="Join requests"
     >
@@ -53,7 +56,9 @@ export function JoinRequests({
         >
           <p className="text-sm">
             <span className="font-semibold">{r.username}</span>
-            <span className="text-white/60"> wants to join this room</span>
+            <span className="text-white/60">
+              {r.role === "viewer" ? " wants to view this room" : " wants to join this room"}
+            </span>
           </p>
           <div className="mt-3 flex gap-2">
             <button

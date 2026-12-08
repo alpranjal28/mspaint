@@ -209,6 +209,14 @@ A user may read or write a room only if they are its **owner** or have a
 `RoomParticipant` row with `status: "approved"`. Pending and denied users get
 `403`. Owner-only routes go through `requireOwnedRoom()`.
 
+Approved members also have a **role**, `editor` or `viewer` (stored as
+`RoomParticipant.role` `"member"` / `"viewer"`; the API only speaks
+`editor`/`viewer`, through `roleOf()` / `storedRole()`). The owner is always
+an editor. A room has two codes: `shareCode` asks to join as an editor,
+`viewCode` as a viewer. Either way the owner approves, and can change the role
+at any time. Viewers read everything but can't write shapes; they can still
+send cursors, the laser and their viewport.
+
 ### Routes
 
 | Method & path | Who | What |
@@ -216,15 +224,17 @@ A user may read or write a room only if they are its **owner** or have a
 | `POST /signup`, `POST /signin` | anyone | Returns `{ token, username }` and sets the refresh cookie. Sign-in failures are always `401` "Wrong email or password". |
 | `POST /refresh-token`, `POST /logout` | cookie | Rotate or clear the session |
 | `POST /room` | user | Create a room (you become its owner) |
-| `POST /room/join` | user | Request to join by share code: creates a **pending** request. If you were denied less than 10 minutes ago, returns `429`. |
-| `GET /rooms` | user | Owned and joined rooms, with `status`, `pendingCount`, `memberCount` |
+| `POST /room/join` | user | Request to join by share code or view code: creates a **pending** request with the code's `role` (also returned). Asking again with the other code while pending switches the role. If you were denied less than 10 minutes ago, returns `429`. |
+| `GET /rooms` | user | Owned and joined rooms, with `status`, `role`, `pendingCount`, `memberCount`. Owners also get `shareCode` and `viewCode` (older rooms get a `viewCode` here on first read). |
 | `GET /room/:roomId` | member | Room details |
 | `DELETE /room/:roomId/delete` | owner | Delete the room |
 | `POST /room/:roomId/leave` | member | Leave the room |
-| `GET /room/:roomId/members` | owner | Pending and approved members |
+| `GET /room/:roomId/members` | owner | Pending and approved members, with `role` |
+| `POST /room/:roomId/members/:userId/role` | owner | Body `{ role: "editor" \| "viewer" }`, for a pending or approved member. Open canvases switch within about 2s. `400` bad role, `404` not a member. |
 | `POST /room/:roomId/requests/:userId/:decision` | owner | `decision` is `approve` or `deny` |
 | `DELETE /room/:roomId/members/:userId` | owner | Remove a member (they are kicked live within about 2s) |
 | `POST /room/:roomId/share-code/reset` | owner | Issue a new share code. Existing members keep access. |
+| `POST /room/:roomId/view-code/reset` | owner | Issue a new view-only code. Existing members keep access. |
 | `GET /chats/:slug` | member | Shape history for the room |
 
 CORS allows only listed origins, with credentials on. Set the list with
@@ -276,7 +286,7 @@ minutes."
 | --- | --- | --- |
 | `subscribe` | `roomId` | Gated: owner or approved, then `subscribed`. Pending: `subscribe-pending`. Otherwise `subscribe-error`. |
 | `unsubscribe` | `roomId` | |
-| `chat` | `roomId`, `message` (a JSON string of a `Payload`) | Only into rooms this connection is subscribed to. `function` is `draw`, `move`, `erase` or `un-erase`. |
+| `chat` | `roomId`, `message` (a JSON string of a `Payload`) | Only into rooms this connection is subscribed to **as an editor**; a viewer's is dropped silently. `function` is `draw`, `move`, `erase` or `un-erase`. |
 | `cursor` | `roomId`, `x`, `y` | World coordinates, throttled to 40ms by the client |
 | `cursor-leave` | `roomId` | The pointer left the canvas. Hides the cursor only; the person stays in the presence list. |
 | `presence-request` | `roomId` | Answered with `presence`. The canvas sends it once it's listening, because it mounts after `subscribed`. |
@@ -287,7 +297,8 @@ minutes."
 
 | `type` | Meaning |
 | --- | --- |
-| `subscribed` | You're in. Load history and start drawing. |
+| `subscribed` | You're in, with your `role` (`editor` or `viewer`). Load history and start drawing (or looking). |
+| `role` | The owner changed your `role` in `roomId`. Switch the canvas to or from read-only. |
 | `subscribe-pending` | Waiting for the owner. Show the waiting screen and stay connected. |
 | `subscribe-error` | Not allowed, or declined (`message` says which) |
 | `broadcasted` | Someone else's shape change |
@@ -296,7 +307,7 @@ minutes."
 | `presence-join` / `presence-leave` | Someone subscribed / left (unsubscribe, close, or removal). `presence-join` repeats when their name finishes loading, so clients upsert by `connId`. |
 | `viewport` | Someone's view (`connId` and the fields above), for following |
 | `laser` | Someone else's laser points (`connId`, `userId`, `points`) |
-| `join-requests` | Owner only: the current pending list for the room |
+| `join-requests` | Owner only: the current pending list for the room, each with the `role` asked for |
 | `access-revoked` | You were removed. The socket then closes with code **4003**. |
 
 ### Membership sync
@@ -308,6 +319,7 @@ it has open and:
 - **admits** waiting connections whose request was approved;
 - sends `subscribe-error` to the ones that were denied;
 - **revokes** removed members (close code 4003);
+- sends `role` to connections whose role changed, and applies it to writes;
 - pushes `join-requests` to owners when the pending list changes.
 
 So any membership change made over HTTP reaches open canvases within about
@@ -332,8 +344,11 @@ the WS server.
 
 These were all real holes once, so keep them closed:
 
-- Never return a room's `shareCode` to anyone but its owner. Members never
-  receive it.
+- Never return a room's `shareCode` or `viewCode` to anyone but its owner.
+  Members never receive them.
+- Viewers never write: the WS `chat` handler checks the connection's role for
+  that room, not just the subscription. Hiding tools in the UI is not the
+  check.
 - Every read **and** write path checks membership: HTTP routes, WS `subscribe`,
   **and** WS `chat`.
 - Never trust ids from the client for authorization. Use `req.userId` or the

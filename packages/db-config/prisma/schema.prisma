@@ -31,6 +31,9 @@ model Room {
   slug         String            @unique
   name         String            @default("room-{${nanoid()}}")
   shareCode    String            @unique
+  // Joining with this code asks to join as a viewer. Null on rooms from
+  // before view-only access; the API fills it in when the owner next looks.
+  viewCode     String?           @unique
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
   adminId      String
@@ -44,7 +47,9 @@ model RoomParticipant {
   userId   String
   roomId   Int
   joinedAt DateTime @default(now())
-  role     String   @default("member") // Can be "member" or "moderator"
+  // "member" can draw; "viewer" can only look (and point with the laser).
+  // Set from the code used to ask; the owner can change it any time.
+  role     String   @default("member")
   // "pending" (asked to join with the share code), "approved", or "denied".
   // Defaults to approved so members from before approvals keep their access.
   status   String    @default("approved")

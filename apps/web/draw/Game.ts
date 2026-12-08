@@ -302,6 +302,8 @@ export class Game {
   private redoStack: Action[] = [];
   private maxHistorySize = 50;
   private cursors = new Map<string, RemoteCursor>(); // keyed by connection id
+  /** View-only access: nothing can change the drawing (the server agrees). */
+  private readOnly = false;
   /** Everyone else in the room, by connection id. */
   private peers = new Map<string, Peer>();
   /** Colour per user: their usual one, unless someone here already has it. */
@@ -499,6 +501,10 @@ export class Game {
         this.render();
       } else if (data.type === "join-requests") {
         this.onRoomEvent?.(data);
+      } else if (data.type === "role") {
+        // The owner changed this person's access while the canvas is open.
+        this.setReadOnly(data.role === "viewer");
+        this.onRoomEvent?.({ type: "role", role: data.role === "viewer" ? "viewer" : "editor" });
       } else if (data.type === "presence" && Array.isArray(data.users)) {
         for (const u of data.users) this.addPeer(u.connId, u.userId, u.username, u.viewport);
       } else if (data.type === "presence-join") {
@@ -659,6 +665,25 @@ export class Game {
     this.onRoomEvent?.({ type: "tool", tool: Tools.Interact });
   }
 
+  /** Switches view-only on or off; work in progress is dropped, not saved. */
+  public setReadOnly(on: boolean): void {
+    if (this.readOnly === on) return;
+    this.readOnly = on;
+    if (!on) return;
+    this.detachTextEditor(); // the server would refuse it anyway
+    this.drawing.active = false;
+    this.pencilPoints = [];
+    this.eraserState.active = false;
+    this.eraserState.shapesToErase.clear();
+    this.selection.selectedShapes = [];
+    this.selection.selectedShape = undefined;
+    this.selection.isDragging = false;
+    this.selection.isResizing = false;
+    this.selection.isMultiSelect = false;
+    this.onStopInteracting();
+    this.render();
+  }
+
   public setTool(tool: Tools): void {
     if (this.editor) this.commitTextEditor();
     // Clear eraser state when switching tools
@@ -724,6 +749,7 @@ export class Game {
   }
 
   public undo(): void {
+    if (this.readOnly) return;
     if (this.history.length === 0) return;
     const action = this.history.pop()!;
     this.redoStack.push(action);
@@ -732,6 +758,7 @@ export class Game {
   }
 
   public redo(): void {
+    if (this.readOnly) return;
     if (this.redoStack.length === 0) return;
     const action = this.redoStack.pop()!;
     this.history.push(action);
@@ -825,6 +852,7 @@ export class Game {
 
   /** Moves the selection above (or below) every other shape, keeping its own order. */
   private reorderSelected(toFront: boolean): void {
+    if (this.readOnly) return;
     const selected = new Set(this.selection.selectedShapes);
     if (!selected.size) return;
     const zs = this.tempShapes.map(this.zOf);
@@ -887,6 +915,7 @@ export class Game {
 
   /** Sets the style for new shapes and restyles any selected shapes. */
   public setStyle(style: Partial<ShapeStyle>): void {
+    if (this.readOnly) return;
     this.style = { ...this.style, ...style };
     for (const shape of this.selection.selectedShapes) {
       const oldStyle = this.styleOf(shape);
@@ -921,6 +950,7 @@ export class Game {
   }
 
   public deleteSelected(): void {
+    if (this.readOnly) return;
     const selected = [...this.selection.selectedShapes];
     if (!selected.length) return;
     this.clearSelection();
@@ -928,6 +958,7 @@ export class Game {
   }
 
   public selectAll(): void {
+    if (this.readOnly) return;
     if (this.selectedTool !== Tools.Interact) return;
     this.selection.selectedShapes = [...this.tempShapes];
     this.selection.selectedShape = this.tempShapes[0];
@@ -935,6 +966,7 @@ export class Game {
   }
 
   public duplicateSelected(): void {
+    if (this.readOnly) return;
     const selected = this.selection.selectedShapes;
     if (!selected.length) return;
     const offset = 20 / this.current.scale;
@@ -1435,6 +1467,8 @@ export class Game {
   }
 
   private onMouseDown = (e: MouseEvent) => {
+    // View-only: look around and point, nothing else.
+    if (this.readOnly && this.selectedTool !== Tools.Hand && this.selectedTool !== Tools.Laser) return;
     const pos = this.getMousePos(e);
 
     // A click anywhere while typing just finishes the text.
@@ -2862,6 +2896,7 @@ export class Game {
 
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    if (this.readOnly && e.key !== "Escape") return; // every other key edits
 
     if (mod && key === "z" && !e.shiftKey) {
       e.preventDefault();
@@ -3368,6 +3403,7 @@ export class Game {
 
   // Double-click: edit text, or start new text on empty canvas.
   private onDoubleClick = (e: MouseEvent) => {
+    if (this.readOnly) return;
     if (this.selectedTool !== Tools.Interact || this.editor) return;
     const pos = this.getMousePos(e);
     const hit = this.findTextAt(pos);

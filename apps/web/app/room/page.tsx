@@ -19,6 +19,10 @@ export interface Room {
   id: number;
   name: string;
   shareCode: string;
+  /** Owner only: the view-only code. */
+  viewCode?: string;
+  /** Non-owner only: whether they can draw. */
+  role?: "editor" | "viewer";
   createdAt: string;
   joinedAt: string;
   isOwner: boolean;
@@ -27,6 +31,40 @@ export interface Room {
   memberCount?: number;
   /** Non-owner only: "pending" until the owner approves. */
   status?: "approved" | "pending";
+}
+
+/** A share code to copy, with what it lets people do. */
+function CodeButton({ label, code }: { label: string; code: string }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    await navigator.clipboard.writeText(code);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1500);
+  };
+  return (
+    <button
+      onClick={copy}
+      className="flex w-full items-center justify-between gap-3 rounded-xl border-2 border-dashed border-ink/30 px-3 py-2 text-left transition-colors hover:border-ink hover:bg-paper"
+      title={`Copy the ${label.toLowerCase()} code`}
+      aria-label={`Copy ${label.toLowerCase()} code ${code}`}
+    >
+      <span className="min-w-0">
+        <span className="block text-[11px] font-semibold uppercase tracking-wider text-ink-faint">{label}</span>
+        <span className="font-mono text-sm tracking-[0.2em]">{code}</span>
+      </span>
+      <span className="flex shrink-0 items-center gap-1 text-xs font-semibold text-ink-soft">
+        {copied ? (
+          <>
+            <Check className="h-3.5 w-3.5 text-mint" /> Copied
+          </>
+        ) : (
+          <>
+            <Copy className="h-3.5 w-3.5" /> Copy
+          </>
+        )}
+      </span>
+    </button>
+  );
 }
 
 export interface RoomResponse {
@@ -346,18 +384,12 @@ function RoomCard({
   onMembers: () => void;
 }) {
   const isPending = !room.isOwner && room.status === "pending";
-  const [copied, setCopied] = useState(false);
+  const isViewer = !room.isOwner && room.role === "viewer";
   const band = BANDS[room.id % BANDS.length];
   const date = new Date(room.isOwner ? room.createdAt : room.joinedAt).toLocaleDateString(
     undefined,
     { month: "short", day: "numeric", year: "numeric" }
   );
-
-  const copy = async () => {
-    await navigator.clipboard.writeText(room.shareCode);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
 
   return (
     <article className="card group flex flex-col overflow-hidden transition-transform hover:-translate-y-1 hover:shadow-hard-lg">
@@ -378,7 +410,7 @@ function RoomCard({
               room.isOwner ? "bg-sun-light" : isPending ? "bg-paper-deep" : "bg-cobalt-light"
             }`}
           >
-            {room.isOwner ? "Owner" : isPending ? "Pending" : "Member"}
+            {room.isOwner ? "Owner" : isPending ? "Pending" : isViewer ? "Viewer" : "Member"}
           </span>
         </div>
 
@@ -399,24 +431,10 @@ function RoomCard({
         )}
 
         {room.isOwner && room.shareCode && (
-          <button
-            onClick={copy}
-            className="mt-4 flex items-center justify-between rounded-xl border-2 border-dashed border-ink/30 px-3 py-2 text-left transition-colors hover:border-ink hover:bg-paper"
-            title="Copy share code"
-          >
-            <span className="font-mono text-sm tracking-[0.2em]">{room.shareCode}</span>
-            <span className="flex items-center gap-1 text-xs font-semibold text-ink-soft">
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-mint" /> Copied
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" /> Copy
-                </>
-              )}
-            </span>
-          </button>
+          <div className="mt-4 space-y-2">
+            <CodeButton label="Can edit" code={room.shareCode} />
+            {room.viewCode && <CodeButton label="View only" code={room.viewCode} />}
+          </div>
         )}
 
         <div className="mt-auto flex items-center justify-between pt-5">
