@@ -70,7 +70,7 @@ test("edits made while the connection is down are kept, then saved when it's bac
 
   await test.step("leaving with unsaved changes asks first", async () => {
     await page.locator("a[title='Back to rooms']").click();
-    await expect(page.getByText("2 changes not saved. Leave anyway?")).toBeVisible();
+    await expect(page.getByText("2 changes not saved. Click again to leave anyway.")).toBeVisible();
     await expect(page).toHaveURL(new RegExp(`/room/${room.id}$`));
   });
 

@@ -188,6 +188,11 @@ chrome floats on top.
   - **Active:** `bg-sun text-ink`.
   - Every tool has a single-letter shortcut, shown in its tooltip and set as
     `aria-keyshortcuts`; active state uses `aria-pressed`.
+- **Top bar lanes (sm and up):** Rooms button on the left, tools in their
+  own lane (`left-20 lg:left-36`, `right-6 xl:right-56`), people on the
+  right (beside the tools from xl, below them before). The tools never run
+  under either; tool labels show only from 1720px, where the labelled bar
+  fits. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
 - **Hidden duplicates:** desktop and mobile toolbars are separate trees
   toggled with `sm:hidden` and `hidden sm:flex`.
 
@@ -300,8 +305,9 @@ Re-center, Export, Live.
   spinner) while the queue and board sync, then a `mint` "Back online.
   Everything's saved." for 3s. Nothing shows while all is well.
 - The action bar's dot is `mint` "Live" or a pulsing `sun` "Offline".
-- With changes not yet saved, "Rooms" takes two clicks ("2 changes not
-  saved. Leave anyway?"), and closing the tab asks first.
+- With changes not yet saved, "Rooms" takes two clicks: the first shows "2
+  changes not saved. Click again to leave anyway." in a chip under the
+  button. Closing the tab asks first.
 - Only the very first connection failing shows the full "Lost the line."
   screen.
 

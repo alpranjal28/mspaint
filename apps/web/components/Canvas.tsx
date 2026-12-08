@@ -176,14 +176,15 @@ function ToolButton({
       aria-label={def.label}
       aria-keyshortcuts={def.shortcut}
       aria-pressed={active}
-      className={`flex h-10 items-center gap-2 rounded-xl px-2.5 text-sm font-medium transition-colors ${
+      className={`flex h-9 items-center gap-1.5 rounded-lg px-2 text-sm font-medium transition-colors ${
         active
           ? "bg-sun text-ink"
           : "text-white/70 hover:bg-white/10 hover:text-white"
       }`}
     >
-      <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
-      {showLabel && <span className="hidden xl:inline">{def.label}</span>}
+      <Icon className="h-4 w-4" strokeWidth={2.25} />
+      {/* Only where the labelled bar fits between Rooms and the people list. */}
+      {showLabel && <span className="hidden min-[1720px]:inline">{def.label}</span>}
     </button>
   );
 }
@@ -203,11 +204,11 @@ function LockButton({ locked, onToggle }: { locked: boolean; onToggle: () => voi
       aria-label="Keep tool active"
       aria-keyshortcuts="Q"
       aria-pressed={locked}
-      className={`flex h-10 items-center rounded-xl px-2.5 transition-colors ${
+      className={`flex h-9 items-center rounded-lg px-2 transition-colors ${
         locked ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
       }`}
     >
-      <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      <Icon className="h-4 w-4" strokeWidth={2.25} />
     </button>
   );
 }
@@ -485,6 +486,8 @@ function StylePanel({
 
 const PANEL =
   "flex items-center gap-1 rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur";
+/** The tool bars: the same panel, a little tighter. */
+const TOOLBAR = PANEL.replace("gap-1", "gap-0.5").replace("p-1.5", "p-1").replace("rounded-2xl", "rounded-xl");
 
 type SyncState = { pending: number; stale: boolean; resyncing: boolean };
 
@@ -731,10 +734,10 @@ export default function Canvas({
   const allowed = (defs: ToolDef[]) => (readOnly ? defs.filter((d) => VIEW_TOOLS.has(d.tool)) : defs);
   const viewOnlyBadge = readOnly && (
     <span
-      className="flex h-10 shrink-0 items-center gap-2 rounded-xl px-3 text-sm font-medium text-white/70"
+      className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-white/70"
       title="You can look around, follow people, point with the laser and export. The owner can let you edit."
     >
-      <Eye className="h-[18px] w-[18px]" strokeWidth={2.25} />
+      <Eye className="h-4 w-4" strokeWidth={2.25} />
       View only
     </span>
   );
@@ -819,12 +822,16 @@ export default function Canvas({
   );
 
   return (
-    <main className="bg-dots-dark relative flex min-h-screen">
+    <main className="bg-dots-dark relative h-dvh w-full overflow-hidden">
+      {/* Pinned to the window, never sized by its own width/height attributes:
+          with only a width set, a canvas keeps its first aspect ratio, so
+          narrowing the window (fullscreen to split screen) left it short and
+          the rest of the page dead. Game's ResizeObserver keeps its pixels in step. */}
       <canvas
         height={window.innerHeight}
         ref={canvasRef}
         width={window.innerWidth}
-        className="touch-none w-full h-full"
+        className="absolute inset-0 block h-full w-full touch-none"
         style={{ touchAction: "none" }}
       />
 
@@ -837,18 +844,25 @@ export default function Canvas({
             e.preventDefault();
             setLeaveArmed(true);
           }}
-          className={`${PANEL} px-3 py-2 text-sm font-medium ${
+          // Same height as the tool bar beside it (36px buttons + padding + border).
+          className={`${PANEL} h-[46px] px-3 py-0 text-sm font-medium ${
             leaveArmed ? "text-sun" : "text-white/80 hover:text-white"
           }`}
+          aria-label={leaveArmed ? "Leave without saving" : "Back to rooms"}
           title="Back to rooms"
         >
           <ArrowLeft className="h-4 w-4" />
-          {leaveArmed ? (
-            <span>{changes(sync.pending)} not saved. Leave anyway?</span>
-          ) : (
-            <span className="hidden md:inline">Rooms</span>
-          )}
+          <span className="hidden lg:inline">Rooms</span>
         </Link>
+        {/* Below the button, not in it: a wider button would run under the tools. */}
+        {leaveArmed && (
+          <p
+            role="alert"
+            className="absolute left-0 top-full mt-2 w-max max-w-[16rem] rounded-xl bg-sun px-3 py-2 text-sm font-semibold text-ink shadow-2xl shadow-black/40"
+          >
+            {changes(sync.pending)} not saved. Click again to leave anyway.
+          </p>
+        )}
       </div>
 
       {/* Stroke color & width */}
@@ -872,7 +886,7 @@ export default function Canvas({
 
       {/* Tools: mobile (top) */}
       <div className={`fixed left-0 right-0 top-4 z-20 flex justify-center pl-16 pr-3 transition-opacity duration-200 select-none sm:hidden ${fade}`}>
-        <div className={`${PANEL} scrollbar-hide max-w-full overflow-x-auto`}>
+        <div className={`${TOOLBAR} scrollbar-hide max-w-full overflow-x-auto`}>
           {readOnly ? (
             <>
               {viewOnlyBadge}
@@ -891,7 +905,7 @@ export default function Canvas({
 
       {/* Navigation tools: mobile (right edge) */}
       <div className={`fixed bottom-0 right-3 top-0 z-20 flex items-center transition-opacity duration-200 select-none sm:hidden ${fade}`}>
-        <div className={`${PANEL} flex-col`}>
+        <div className={`${TOOLBAR} flex-col`}>
           {!readOnly && (
             <>
               <LockButton locked={toolLocked} onToggle={toggleLock} />
@@ -908,9 +922,10 @@ export default function Canvas({
         </div>
       </div>
 
-      {/* Tools: desktop */}
-      <div className={`fixed left-0 right-0 top-6 z-20 hidden justify-center transition-opacity duration-200 select-none sm:flex ${fade}`}>
-        <div className={`${PANEL} scrollbar-hide max-w-[calc(100%-10rem)] overflow-x-auto`}>
+      {/* Tools: desktop. Its own lane between the Rooms button (left) and,
+          on wide screens, the people in the room (right): it never runs under either. */}
+      <div className={`fixed left-20 right-6 top-6 z-20 hidden justify-center transition-opacity duration-200 select-none sm:flex lg:left-36 xl:right-56 ${fade}`}>
+        <div className={`${TOOLBAR} scrollbar-hide max-w-full overflow-x-auto`}>
           {readOnly ? (
             <>
               {viewOnlyBadge}
