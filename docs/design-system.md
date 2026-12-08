@@ -239,6 +239,16 @@ Duplicating shapes together with a connector attaches the copy to the copies.
 - Pencil, highlighter, eraser, laser and hand stay active either way,
   because they're used in long runs.
 
+### Eraser and taps
+
+- The eraser takes every shape within `ERASER_RADIUS` (10 screen px, at any
+  zoom) of its path, checked along the whole swipe, so small shapes aren't
+  skipped by a fast stroke. It ignores the selection.
+- A tap with a shape, line or arrow tool (under `MIN_SHAPE_SIZE`, 3 screen
+  px) makes nothing. A pencil or highlighter tap is a dot, and can be hit.
+- On phones the eraser sits in the right-hand column with Hand and Select
+  (the top toolbar scrolls; the eraser must never be off-screen).
+
 ### Action bar
 
 Bottom right on desktop, bottom centre on phones. Left to right: To front /

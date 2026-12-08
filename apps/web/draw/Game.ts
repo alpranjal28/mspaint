@@ -50,6 +50,10 @@ const LABEL_PAD = 8;
 type Box = { x: number; y: number; w: number; h: number };
 type Labelled = { label?: string };
 const canHaveLabel = (s: Shapes) => s.type === "rect" || s.type === "ellipse";
+// Eraser reach around the pointer, and the smallest drag that makes a shape
+// (a tap with a shape tool makes nothing), both in screen px.
+const ERASER_RADIUS = 10;
+const MIN_SHAPE_SIZE = 3;
 // Zoom: limits, the levels the +/- buttons step through, and Fit's margin.
 const MIN_SCALE = 0.1;
 const MAX_SCALE = 5;
@@ -263,7 +267,11 @@ export class Game {
   private target = { scale: 1, x: 0, y: 0 };
   private drawing = { active: false, startX: 0, startY: 0, lastX: 0, lastY: 0 };
   private pencilPoints: { x: number; y: number }[] = [];
-  private eraserState = { active: false, shapesToErase: new Set<string>() };
+  private eraserState = {
+    active: false,
+    shapesToErase: new Set<string>(),
+    last: null as Point | null,
+  };
   private selection: SelectionState = {
     active: false,
     startX: 0,
@@ -1314,10 +1322,7 @@ export class Game {
       case Tools.Eraser:
         this.eraserState.active = true;
         this.eraserState.shapesToErase.clear();
-        const shapeToErase = this.findShapeAtPosition(pos);
-        if (shapeToErase) {
-          this.eraserState.shapesToErase.add(shapeToErase.id);
-        }
+        this.eraseAlong(pos, pos);
         this.startInteracting();
         this.render();
         break;
@@ -1625,11 +1630,7 @@ export class Game {
         }
       }
     } else if (this.eraserState.active) {
-      const shapeAtPos = this.findShapeAtPosition(pos);
-      if (shapeAtPos) {
-        this.eraserState.shapesToErase.add(shapeAtPos.id);
-        this.render();
-      }
+      if (this.eraseAlong(this.eraserState.last ?? pos, pos)) this.render();
     } else if (this.drawing.active) {
       const end = this.isFreehand() ? pos : this.snapPoint(pos, e);
       this.drawing.lastX = end.x;
@@ -1777,7 +1778,7 @@ export class Game {
 
           // create shape and add to tempShapes
           const shape = this.createShape();
-          if (shape) {
+          if (shape && !this.isTap(shape)) {
             const id = `${Math.random() * 11}`;
             const payload: Payload = {
               function: "draw",
@@ -3259,6 +3260,45 @@ export class Game {
 
   private lastHitPos?: { x: number; y: number };
 
+  /**
+   * Marks every shape within ERASER_RADIUS of the path from `from` to `to`
+   * for erasing: checked along the way, so a fast swipe misses nothing small.
+   * Any shape, selected or not, and never cycling like a click does.
+   */
+  private eraseAlong(from: Point, to: Point): boolean {
+    this.eraserState.last = to;
+    const r = ERASER_RADIUS / this.current.scale;
+    const steps = Math.max(1, Math.ceil(Math.hypot(to.x - from.x, to.y - from.y) / r));
+    const samples = Array.from({ length: steps + 1 }, (_, i) => ({
+      x: from.x + ((to.x - from.x) * i) / steps,
+      y: from.y + ((to.y - from.y) * i) / steps,
+    }));
+    let added = false;
+    for (const shape of this.tempShapes) {
+      if (!shape.shape || this.eraserState.shapesToErase.has(shape.id)) continue;
+      if (samples.some((p) => this.isPointInShape(p, shape, r))) {
+        this.eraserState.shapesToErase.add(shape.id);
+        added = true;
+      }
+    }
+    return added;
+  }
+
+  /** A shape-tool tap: smaller than MIN_SHAPE_SIZE on screen. Freehand dots count. */
+  private isTap(shape: Shapes): boolean {
+    const min = MIN_SHAPE_SIZE / this.current.scale;
+    switch (shape.type) {
+      case "rect":
+        return Math.max(Math.abs(shape.width), Math.abs(shape.height)) < min;
+      case "ellipse":
+        return Math.max(Math.abs(shape.rx), Math.abs(shape.ry)) * 2 < min;
+      case "line":
+        return Math.hypot(shape.x2 - shape.x, shape.y2 - shape.y) < min;
+      default:
+        return false;
+    }
+  }
+
   private findShapeAtPosition(pos: {
     x: number;
     y: number;
@@ -3305,11 +3345,13 @@ export class Game {
   // to be used by findShapeAtPosition
   private isPointInShape(
     point: { x: number; y: number },
-    payload: Payload
+    payload: Payload,
+    /** Extra reach in world units (the eraser's radius). */
+    pad = 0
   ): boolean {
     if (!payload || !payload.shape) return false;
     const { shape } = payload;
-    const strokeWidth = 7; // Adjust as needed for hit detection
+    const strokeWidth = 7 + pad; // hit distance from a line or outline
     // Outlines are picked near the edge; filled shapes anywhere inside.
     const filled = this.styleOf(payload).fill !== "none";
     const edge = strokeWidth + this.styleOf(payload).strokeWidth / 2;
@@ -3346,7 +3388,8 @@ export class Game {
         const dx = shape.x2 - shape.x;
         const dy = shape.y2 - shape.y;
         const length = Math.sqrt(dx * dx + dy * dy);
-        if (length === 0) return false;
+        // A zero-length line (an old tap) is hit near its point.
+        if (length === 0) return Math.hypot(point.x - shape.x, point.y - shape.y) <= strokeWidth;
         const t = Math.max(
           0,
           Math.min(
@@ -3360,6 +3403,12 @@ export class Game {
         return Math.hypot(point.x - projX, point.y - projY) <= strokeWidth;
       }
       case "pencil": {
+        const reach = shape.highlight
+          ? Math.max(strokeWidth, this.drawnWidth(payload) / 2 + pad)
+          : strokeWidth;
+        // A dot (a tap, or points all in one place) is hit near the point.
+        const near = (p: Point) => Math.hypot(point.x - p.x, point.y - p.y) <= reach;
+        if (shape.points.length === 1 && near(shape.points[0]!)) return true;
         for (let i = 1; i < shape.points.length; i++) {
           const p1 = shape.points[i - 1];
           const p2 = shape.points[i];
@@ -3367,7 +3416,10 @@ export class Game {
           const dx = p2.x - p1.x;
           const dy = p2.y - p1.y;
           const length = Math.sqrt(dx * dx + dy * dy);
-          if (length === 0) continue;
+          if (length === 0) {
+            if (near(p1)) return true;
+            continue;
+          }
           const t = Math.max(
             0,
             Math.min(
@@ -3378,9 +3430,6 @@ export class Game {
           );
           const projX = p1.x + t * dx;
           const projY = p1.y + t * dy;
-          const reach = shape.highlight
-            ? Math.max(strokeWidth, this.drawnWidth(payload) / 2)
-            : strokeWidth;
           if (Math.hypot(point.x - projX, point.y - projY) <= reach) {
             return true;
           }
@@ -3390,10 +3439,10 @@ export class Game {
       case "text": {
         const b = this.getShapeBoundingBox(payload)!;
         return (
-          point.x >= b.minX &&
-          point.x <= b.maxX &&
-          point.y >= b.minY &&
-          point.y <= b.maxY
+          point.x >= b.minX - pad &&
+          point.x <= b.maxX + pad &&
+          point.y >= b.minY - pad &&
+          point.y <= b.maxY + pad
         );
       }
     }

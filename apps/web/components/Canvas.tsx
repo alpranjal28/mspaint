@@ -671,6 +671,8 @@ export default function Canvas({
           <LockButton locked={toolLocked} onToggle={toggleLock} />
           <Divider vertical />
           {NAV_TOOLS.map((d) => tool(d))}
+          <Divider vertical />
+          {ERASE_TOOLS.map((d) => tool(d))}
         </div>
       </div>
 
