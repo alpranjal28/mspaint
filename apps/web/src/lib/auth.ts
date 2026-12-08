@@ -40,6 +40,12 @@ export function isTokenFresh(token: string | null): boolean {
 }
 
 /** Exchanges the httpOnly refresh cookie for a new access token. Never redirects. */
+/**
+ * Swaps the refresh cookie for a new access token. False means the server
+ * said no (signed out). Can't reach the server: throws, because that says
+ * nothing about the session, and signing someone out over bad wifi would
+ * lose their unsaved work.
+ */
 export async function refreshAccessToken(): Promise<boolean> {
   try {
     const { data } = await axios.post<{ token: string; username?: string }>(
@@ -50,7 +56,8 @@ export async function refreshAccessToken(): Promise<boolean> {
     if (!data.token) return false;
     saveSession(data.token, data.username);
     return true;
-  } catch {
+  } catch (err) {
+    if (err instanceof AxiosError && !err.response) throw err;
     return false;
   }
 }
@@ -92,6 +99,7 @@ export async function signOut() {
  * Resolves to a usable access token, refreshing it if needed.
  * Returns null when the user has no recoverable session.
  */
+/** A token valid right now, or null when signed out. Throws when the server can't be reached. */
 export async function ensureSession(): Promise<string | null> {
   const token = getToken();
   if (isTokenFresh(token)) return token;
@@ -107,11 +115,15 @@ export function useRequireAuth(): GateStatus {
   const [status, setStatus] = useState<GateStatus>("checking");
   useEffect(() => {
     let cancelled = false;
-    ensureSession().then((token) => {
-      if (cancelled) return;
-      if (token) setStatus("allowed");
-      else redirectToAuth();
-    });
+    ensureSession().then(
+      (token) => {
+        if (cancelled) return;
+        if (token) setStatus("allowed");
+        else redirectToAuth();
+      },
+      // Offline: let the page in to show its own "can't reach" state.
+      () => !cancelled && setStatus("allowed")
+    );
     return () => {
       cancelled = true;
     };

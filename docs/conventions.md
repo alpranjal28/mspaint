@@ -103,6 +103,21 @@ read `localStorage` or call the API with raw axios outside of it.
 - `update` stores before and after snapshots of the whole shape. Use it for
   anything that changes more than position, such as a resize or a text edit.
   Don't record a history entry for a change that did nothing.
+- The live link is a `RoomConnection` (`draw/connection.ts`), not a raw
+  socket. It reconnects by itself, so `Game` lives through drops.
+  - **Shape writes go through `sendShape()`**, never straight to the socket.
+    Each one waits in an outbox until the server echoes it back (it does that
+    only after storing it). Unconfirmed writes are re-sent after 5s and on
+    every rejoin, so a dropped link loses nothing. Queued moves of one shape
+    collapse to the latest.
+  - Cursors, laser and viewport use `sendRaw()`: sent now or never.
+  - On rejoin, `Game` re-sends the outbox, then reloads the board from the
+    server and reconciles in place (shapes with writes still waiting keep
+    their local state). Load with `fetchShapes()`, which throws, not
+    `getExistingShapes()`, which returns `[]` on error and would wipe the
+    board.
+- A network error never signs anyone out: `refreshAccessToken()` throws when
+  the server can't be reached and returns false only when it says no.
 
 ## Data model: the shape `Payload`
 
@@ -290,6 +305,7 @@ minutes."
 | `cursor` | `roomId`, `x`, `y` | World coordinates, throttled to 40ms by the client |
 | `cursor-leave` | `roomId` | The pointer left the canvas. Hides the cursor only; the person stays in the presence list. |
 | `presence-request` | `roomId` | Answered with `presence`. The canvas sends it once it's listening, because it mounts after `subscribed`. |
+| `ping` | none | Answered with `pong`. The client sends one every 5s and treats 12s of silence as a dead link: on bad wifi a socket can go quiet without ever closing. |
 | `viewport` | `roomId`, `x`, `y`, `scale`, `width`, `height` | This client's view (the `current` transform and canvas size), sent when it changes, at most every 100ms. Validated, kept per connection for `presence`, **relayed only, never stored**. |
 | `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
@@ -301,7 +317,8 @@ minutes."
 | `role` | The owner changed your `role` in `roomId`. Switch the canvas to or from read-only. |
 | `subscribe-pending` | Waiting for the owner. Show the waiting screen and stay connected. |
 | `subscribe-error` | Not allowed, or declined (`message` says which) |
-| `broadcasted` | Someone else's shape change |
+| `broadcasted` | A shape change, to everyone in the room **including the sender**, after it's stored. The sender's copy is its confirmation. A `draw` whose id is already stored (and not erased) is a re-send: it's confirmed to the sender only and not stored again. |
+| `pong` | Reply to `ping` |
 | `cursor` / `cursor-leave` | Someone else's cursor (`connId`, `username`) |
 | `presence` | Everyone else in the room: `users: {connId, userId, username, viewport}[]` |
 | `presence-join` / `presence-leave` | Someone subscribed / left (unsubscribe, close, or removal). `presence-join` repeats when their name finishes loading, so clients upsert by `connId`. |
@@ -309,6 +326,14 @@ minutes."
 | `laser` | Someone else's laser points (`connId`, `userId`, `points`) |
 | `join-requests` | Owner only: the current pending list for the room, each with the `role` asked for |
 | `access-revoked` | You were removed. The socket then closes with code **4003**. |
+
+### Dead connections
+
+Both ends check. The client pings (above) and reconnects with backoff (0.5s
+doubling to 10s, at once when the browser comes back online). The server
+sends a protocol ping every 15s and terminates sockets that didn't answer
+the previous one, so someone whose wifi vanished leaves the room (and
+everyone's presence list) within 30s rather than when TCP gives up.
 
 ### Membership sync
 

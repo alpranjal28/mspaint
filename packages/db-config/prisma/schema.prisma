@@ -71,6 +71,9 @@ model Chat {
   updatedAt DateTime @updatedAt
   room      Room     @relation(fields: [roomId], references: [id])
   user      User     @relation(fields: [userId], references: [id])
+
+  // Every move, erase and (re-sent) draw looks rows up by these.
+  @@index([roomId, shapeId])
 }
 
 // ToDo: shapes schema with relations, add relations, make strict

@@ -1,12 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
-import { WS_BACKEND_URL } from "../config";
-import {
-  authedRequest,
-  ensureSession,
-  redirectToAuth,
-  useRequireAuth,
-} from "../src/lib/auth";
+import { RoomConnection, type LinkState } from "../draw/connection";
+import { authedRequest, useRequireAuth } from "../src/lib/auth";
 import Canvas from "./Canvas";
 
 const MESSAGES = [
@@ -20,13 +15,13 @@ const MESSAGES = [
   "laying out the palette",
 ];
 
-type Phase = "connecting" | "waiting" | "open" | "failed" | "denied" | "removed";
-
 export default function LoadingCanvas({ roomId }: { roomId: number }) {
   const gate = useRequireAuth();
-  const [socket, setSocket] = useState<WebSocket | null>(null);
-  const [phase, setPhase] = useState<Phase>("connecting");
-  const [role, setRole] = useState<"editor" | "viewer">("editor");
+  const [conn, setConn] = useState<RoomConnection | null>(null);
+  const [phase, setPhase] = useState<LinkState>("connecting");
+  // Once in, the canvas stays up through drops: the connection reconnects
+  // underneath it and the canvas says what's going on.
+  const [entered, setEntered] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const [loadingText, setLoadingText] = useState(MESSAGES[0]!);
 
@@ -36,68 +31,24 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
 
   useEffect(() => {
     if (gate !== "allowed") return;
-    let ws: WebSocket | null = null;
-    let cancelled = false;
+    const c = new RoomConnection(roomId);
+    setConn(c);
+    setEntered(false);
     setPhase("connecting");
-
-    // Use a token that's valid right now; the WS server closes on bad tokens
-    // without telling us why, which used to leave this screen spinning forever.
-    ensureSession().then((token) => {
-      if (cancelled) return;
-      if (!token) return redirectToAuth();
-
-      ws = new WebSocket(`${WS_BACKEND_URL}?token=${encodeURIComponent(token)}`);
-      let opened = false;
-      let ended = false; // denied or removed: don't show "lost connection"
-      ws.onopen = () => {
-        opened = true;
-        ws!.send(JSON.stringify({ type: "subscribe", roomId }));
-      };
-      // Only show the canvas once the server has accepted us into the room.
-      // (Game replaces this handler once the canvas mounts.)
-      ws.onmessage = (e) => {
-        let data: { type?: string; roomId?: unknown; role?: unknown };
-        try {
-          data = JSON.parse(e.data);
-        } catch {
-          return;
-        }
-        if (Number(data.roomId) !== roomId) return;
-        if (data.type === "subscribed") {
-          setRole(data.role === "viewer" ? "viewer" : "editor");
-          setSocket(ws);
-          setPhase("open");
-        } else if (data.type === "subscribe-pending") {
-          setPhase("waiting"); // stays connected; "subscribed" arrives on approval
-        } else if (data.type === "subscribe-error") {
-          ended = true;
-          setPhase("denied");
-          ws!.close();
-        }
-      };
-      ws.onerror = (e) => console.log("Websocket error:", e);
-      ws.onclose = (e) => {
-        if (cancelled || ended) return;
-        if (e.code === 4003) {
-          // The owner removed us (or deleted the room) mid-session.
-          ended = true;
-          setSocket(null);
-          setPhase("removed");
-          return;
-        }
-        setSocket(null);
-        setPhase("failed");
-        if (!opened) console.log("WS closed before opening for room", roomId);
-      };
+    const off = c.subscribe((state) => {
+      setPhase(state);
+      if (state === "open") setEntered(true);
     });
-
+    c.start();
     return () => {
-      cancelled = true;
-      ws?.close();
+      off();
+      c.stop();
     };
   }, [gate, roomId, attempt]);
 
-  if (socket && phase === "open") return <Canvas roomId={roomId} socket={socket} initialRole={role} />;
+  if (conn && entered && (phase === "open" || phase === "reconnecting")) {
+    return <Canvas roomId={roomId} conn={conn} initialRole={conn.role} />;
+  }
 
   return (
     <div className="bg-dots-dark grid h-screen place-items-center px-6 text-white">

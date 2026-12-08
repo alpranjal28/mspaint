@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -28,9 +28,13 @@ import {
   Triangle,
   Type,
   Undo2,
+  Check,
+  WifiOff,
   type LucideIcon,
 } from "lucide-react";
 import { Game } from "../draw/Game";
+import type { LinkState, RoomConnection } from "../draw/connection";
+import { Spinner } from "./ui/PageLoader";
 import type { FillStyle } from "../draw/http";
 import { JoinRequests, type JoinRequest } from "./JoinRequests";
 
@@ -482,16 +486,98 @@ function StylePanel({
 const PANEL =
   "flex items-center gap-1 rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur";
 
+type SyncState = { pending: number; stale: boolean; resyncing: boolean };
+
+const changes = (n: number) => (n === 1 ? "1 change" : `${n} changes`);
+
+/**
+ * Says when the live link is down and what happens to edits meanwhile, then
+ * confirms once it's back and everything is saved. Quiet while all is well.
+ */
+function ConnectionBanner({ conn, link, sync }: { conn: RoomConnection; link: LinkState; sync: SyncState }) {
+  const [now, setNow] = useState(() => Date.now());
+  // "Back online" shows briefly after a drop, once nothing is left to save.
+  const [recovered, setRecovered] = useState(false);
+  const wasDown = useRef(false);
+
+  useEffect(() => {
+    if (link !== "reconnecting") return;
+    const t = window.setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, [link]);
+
+  useEffect(() => {
+    if (link === "reconnecting") {
+      wasDown.current = true;
+      setRecovered(false);
+    } else if (link === "open" && wasDown.current && !sync.resyncing && sync.pending === 0) {
+      wasDown.current = false;
+      setRecovered(true);
+      const t = window.setTimeout(() => setRecovered(false), 3_000);
+      return () => clearTimeout(t);
+    }
+  }, [link, sync.resyncing, sync.pending]);
+
+  let body: ReactNode = null;
+  if (link === "reconnecting") {
+    const wait = conn.retryAt ? Math.ceil((conn.retryAt - now) / 1000) : 0;
+    body = (
+      <div className="flex items-center gap-3 rounded-2xl bg-sun py-2 pl-3 pr-2 text-ink shadow-2xl shadow-black/40">
+        <WifiOff className="h-5 w-5 shrink-0" aria-hidden />
+        <div className="min-w-0 text-sm">
+          <p className="font-semibold">
+            Connection lost. {wait > 0 ? `Retrying in ${wait}s` : "Reconnecting…"}
+          </p>
+          <p className="text-ink/75">
+            {sync.pending > 0
+              ? `${changes(sync.pending)} waiting. Keep going: they'll save when you're back.`
+              : "Keep going: your changes will save when you're back."}
+          </p>
+        </div>
+        {wait > 0 && (
+          <button
+            type="button"
+            onClick={() => conn.retryNow()}
+            className="shrink-0 rounded-xl bg-ink/10 px-3 py-1.5 text-sm font-semibold hover:bg-ink/20"
+          >
+            Retry now
+          </button>
+        )}
+      </div>
+    );
+  } else if (link === "open" && (sync.resyncing || (sync.pending > 0 && sync.stale))) {
+    body = (
+      <div className="flex items-center gap-2 rounded-full border border-white/10 bg-slate-panel/95 px-4 py-2 text-sm font-medium text-white/80 shadow-2xl shadow-black/40">
+        <Spinner className="h-4 w-4" />
+        {sync.pending > 0 ? `Saving ${changes(sync.pending)}…` : "Catching up…"}
+      </div>
+    );
+  } else if (recovered) {
+    body = (
+      <div className="flex items-center gap-2 rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink shadow-2xl shadow-black/40">
+        <Check className="h-4 w-4" aria-hidden /> Back online. Everything's saved.
+      </div>
+    );
+  }
+
+  return (
+    <div role="status" aria-live="polite" aria-label="Connection" className="pointer-events-auto max-w-lg">
+      {body}
+    </div>
+  );
+}
+
 // What a view-only member gets: look around, and point.
 const VIEW_TOOLS = new Set<Tools>([Tools.Hand, Tools.Laser]);
 
 export default function Canvas({
   roomId,
-  socket,
+  conn,
   initialRole = "editor",
 }: {
   roomId: number;
-  socket: WebSocket;
+  /** The live link; it survives drops, so the canvas stays up while it reconnects. */
+  conn: RoomConnection;
   /** From the server's "subscribed"; it can change live ("role" messages). */
   initialRole?: "editor" | "viewer";
 }) {
@@ -506,6 +592,11 @@ export default function Canvas({
   const [zoomPercent, setZoomPercent] = useState(100);
   const [presence, setPresence] = useState<PresenceUser[]>([]);
   const [following, setFollowing] = useState<string | null>(null);
+  const [link, setLink] = useState<LinkState>(conn.state);
+  const [sync, setSync] = useState<SyncState>({ pending: 0, stale: false, resyncing: false });
+  // Leaving with unsaved changes takes a second click.
+  const [leaveArmed, setLeaveArmed] = useState(false);
+  useEffect(() => conn.subscribe(setLink), [conn]);
   const [isInteracting, setIsInteracting] = useState(false);
   // Only the owner's connection ever receives these.
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
@@ -667,7 +758,7 @@ export default function Canvas({
       const g = new Game(
         canvasRef.current,
         roomId,
-        socket,
+        conn,
         selectedTool,
         () => setIsInteracting(true),
         () => setIsInteracting(false),
@@ -685,13 +776,36 @@ export default function Canvas({
             setFollowing((event.following as string | null) ?? null);
           } else if (event.type === "zoom") {
             setZoomPercent(event.percent as number);
+          } else if (event.type === "sync") {
+            setSync({
+              pending: event.pending as number,
+              stale: !!event.stale,
+              resyncing: !!event.resyncing,
+            });
           }
         }
       );
       setGame(g);
       return () => g.cleanup();
     }
-  }, [canvasRef.current, roomId, socket]);
+  }, [canvasRef.current, roomId, conn]);
+
+  // Closing the tab with changes not yet saved: the browser asks first.
+  useEffect(() => {
+    const warn = (e: BeforeUnloadEvent) => {
+      if (!gameRef.current?.unsaved) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, []);
+
+  useEffect(() => {
+    if (!leaveArmed) return;
+    const t = window.setTimeout(() => setLeaveArmed(false), 4_000);
+    return () => clearTimeout(t);
+  }, [leaveArmed]);
 
   const fade = isInteracting ? "pointer-events-none opacity-40" : "opacity-100";
   const tool = (def: ToolDef, showLabel = false) => (
@@ -718,11 +832,22 @@ export default function Canvas({
       <div className={`fixed left-4 top-4 z-30 transition-opacity duration-200 sm:left-6 sm:top-6 ${fade}`}>
         <Link
           href="/room"
-          className={`${PANEL} px-3 py-2 text-sm font-medium text-white/80 hover:text-white`}
+          onClick={(e) => {
+            if (!sync.pending || leaveArmed) return;
+            e.preventDefault();
+            setLeaveArmed(true);
+          }}
+          className={`${PANEL} px-3 py-2 text-sm font-medium ${
+            leaveArmed ? "text-sun" : "text-white/80 hover:text-white"
+          }`}
           title="Back to rooms"
         >
           <ArrowLeft className="h-4 w-4" />
-          <span className="hidden md:inline">Rooms</span>
+          {leaveArmed ? (
+            <span>{changes(sync.pending)} not saved. Leave anyway?</span>
+          ) : (
+            <span className="hidden md:inline">Rooms</span>
+          )}
         </Link>
       </div>
 
@@ -827,7 +952,9 @@ export default function Canvas({
             />
             <div className="fixed bottom-20 left-1/2 z-30 -translate-x-1/2 md:bottom-24">
               <div
-                className="flex items-center gap-2 rounded-full py-1 pl-3 pr-1 text-sm font-medium text-ink shadow-lg"
+                className={`flex items-center gap-2 rounded-full py-1 pl-3 pr-1 text-sm font-medium text-ink shadow-lg ${
+                  link === "reconnecting" ? "mb-[4.5rem]" : ""
+                }`}
                 style={{ backgroundColor: leader.color }}
                 role="status"
               >
@@ -844,6 +971,11 @@ export default function Canvas({
           </>
         );
       })()}
+
+      {/* Connection trouble, and recovery: bottom centre, above the quick actions */}
+      <div className="pointer-events-none fixed inset-x-3 bottom-20 z-30 flex justify-center md:bottom-24">
+        <ConnectionBanner conn={conn} link={link} sync={sync} />
+      </div>
 
       {/* Quick actions */}
       <div
@@ -902,9 +1034,12 @@ export default function Canvas({
             icon={Download}
           />
           <Divider />
-          <span className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-white/60 md:px-3" title="Live connection">
-            <span className={`h-2 w-2 rounded-full ${socket.readyState === WebSocket.OPEN ? "bg-mint" : "bg-vermilion"}`} />
-            <span className="hidden md:inline">Live</span>
+          <span
+            className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-white/60 md:px-3"
+            title={link === "open" ? "Live: changes save as you make them" : "Offline: changes wait until you're back"}
+          >
+            <span className={`h-2 w-2 rounded-full ${link === "open" ? "bg-mint" : "animate-pulse bg-sun"}`} />
+            <span className="hidden md:inline">{link === "open" ? "Live" : "Offline"}</span>
           </span>
         </div>
       </div>

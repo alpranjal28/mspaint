@@ -247,6 +247,23 @@ setInterval(() => {
   syncMemberships().catch((e) => console.error("membership sync failed", e));
 }, MEMBERSHIP_SYNC_MS);
 
+// Sockets that have answered a protocol ping since the last sweep. A client
+// that vanished (wifi gone, laptop shut) never closes its socket; without
+// this it would hold a seat in the room, and a ghost in everyone's presence
+// list, until TCP gives up minutes later. Browsers answer pings on their own.
+const HEARTBEAT_MS = 15_000;
+const alive = new WeakSet<WebSocket>();
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!alive.has(ws)) {
+      ws.terminate(); // runs the usual "close" cleanup
+      continue;
+    }
+    alive.delete(ws);
+    ws.ping();
+  }
+}, HEARTBEAT_MS);
+
 /** This connection left the room: its cursor and presence go. */
 function announceLeave(ws: WebSocket, roomId: number) {
   const user = userMap.get(ws);
@@ -267,6 +284,8 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
   // A bad frame (oversized, malformed) errors the socket; ws then closes it.
   // Without a listener the error is unhandled and crashes the server.
   ws.on("error", (error) => console.log("ws socket error:", error.message));
+  alive.add(ws);
+  ws.on("pong", () => alive.add(ws));
   const url = request.url;
   if (!url) {
     console.log("Connection closed: no URL provided");
@@ -335,6 +354,13 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       return; // not JSON: ignore
     }
     if (!parsedData || typeof parsedData !== "object") return;
+
+    // Client heartbeat: a socket on bad wifi can go quiet without closing,
+    // and the browser can't see ws-level pings, so the client asks.
+    if (parsedData.type === "ping") {
+      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "pong" }));
+      return;
+    }
 
     // --- Room subscription management ---
     if (parsedData.type === "subscribe") {
@@ -517,6 +543,20 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         return;
       }
       if (action === "draw" && shapeId) {
+        // After a reconnect the client re-sends writes it never saw confirmed.
+        // If this one is already stored and live, just confirm it to the
+        // sender instead of storing it twice. (An erased row doesn't count:
+        // redo re-draws an undone shape with the same id.)
+        const known = await prismaClient.chat.findFirst({
+          where: { roomId, shapeId: String(shapeId), erased: false },
+          select: { id: true },
+        });
+        if (known) {
+          if (ws.readyState === WebSocket.OPEN) {
+            ws.send(JSON.stringify({ type: "broadcasted", message: messageContent, roomId, userId }));
+          }
+          return;
+        }
         await prismaClient.chat.create({
           data: {
             roomId: roomId,

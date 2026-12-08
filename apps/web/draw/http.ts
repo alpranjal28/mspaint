@@ -162,48 +162,49 @@ export type Action =
   | UpdateAction
   | OrderAction;
 
-
-export default async function getExistingShapes(
-  roomId: number
-): Promise<Payload[]> {
+/** The room's shapes. Never fails: an error gives an empty list. */
+export default async function getExistingShapes(roomId: number): Promise<Payload[]> {
   try {
-    // 401s are refreshed/redirected inside authedRequest.
-    const data = await authedRequest<{ messages: any[] }>({
-      method: "GET",
-      url: `/room/${roomId}`,
-    });
-
-    const erasedDataFilter = data.messages.filter(
-      (message: any) => message.erased !== true
-    );
-    console.log("not erased data from server/db", erasedDataFilter);
-    const newdata = erasedDataFilter.map((message: any) =>
-      JSON.parse(message.message)
-    );
-
-    // const data = res.data.messages.map((message: any) => JSON.parse(message.message));
-    // console.log("raw data from server/db", data);
-
-    const validPayloads = newdata.filter((item: any) => {
-      return (
-        // validation
-        item &&
-        typeof item === "object" &&
-        item.function &&
-        (item.function === "draw" ||
-          item.function === "erase" ||
-          item.function === "move") &&
-        item.id &&
-        (item.function === "erase" ||
-          (item.function === "move" && item.shape) ||
-          (item.shape && item.shape.type))
-      );
-    });
-
-    console.log("valid Payloads from server", validPayloads);
-    return validPayloads as Payload[];
+    return await fetchShapes(roomId);
   } catch (error: any) {
     console.log("Error fetching shapes:", error);
     return [];
   }
+}
+
+/** The room's shapes, or a thrown error: for resyncs, where "empty" and "failed" differ. */
+export async function fetchShapes(roomId: number): Promise<Payload[]> {
+  // 401s are refreshed/redirected inside authedRequest.
+  const data = await authedRequest<{ messages: any[] }>({
+    method: "GET",
+    url: `/room/${roomId}`,
+  });
+
+  const erasedDataFilter = data.messages.filter(
+    (message: any) => message.erased !== true
+  );
+  const newdata = erasedDataFilter.map((message: any) =>
+    JSON.parse(message.message)
+  );
+
+  // const data = res.data.messages.map((message: any) => JSON.parse(message.message));
+  // console.log("raw data from server/db", data);
+
+  const validPayloads = newdata.filter((item: any) => {
+    return (
+      // validation
+      item &&
+      typeof item === "object" &&
+      item.function &&
+      (item.function === "draw" ||
+        item.function === "erase" ||
+        item.function === "move") &&
+      item.id &&
+      (item.function === "erase" ||
+        (item.function === "move" && item.shape) ||
+        (item.shape && item.shape.type))
+    );
+  });
+
+  return validPayloads as Payload[];
 }

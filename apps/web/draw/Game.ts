@@ -1,5 +1,7 @@
 import { Tools } from "../components/Canvas";
+import type { RoomConnection } from "./connection";
 import getExistingShapes, {
+  fetchShapes,
   Payload,
   Shapes,
   Action,
@@ -242,6 +244,14 @@ interface Peer {
   viewport: Viewport | null;
 }
 const CURSOR_STALE_MS = 30_000; // safety net if a leave message is missed
+/**
+ * Shape writes wait in an outbox until the server echoes them back (it does
+ * that only after storing them). One not echoed after this long is sent again:
+ * the link may have dropped it, or a rate limit did.
+ */
+const RESEND_AFTER_MS = 5_000;
+/** After a rejoin, how long to wait for re-sent writes before reloading the board anyway. */
+const REJOIN_SETTLE_MS = 4_000;
 const CURSOR_COLORS = [
   "#FF6B6B", "#FFA94D", "#FCC419", "#51CF66",
   "#22B8CF", "#4DABF7", "#9775FA", "#F06595",
@@ -256,7 +266,13 @@ function cursorColorIndex(userId: string) {
 export class Game {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private socket: WebSocket;
+  private conn: RoomConnection;
+  /** Shape writes not yet confirmed by the server, oldest first. */
+  private outbox: { id: string; fn: string; text: string; sentAt: number }[] = [];
+  private outboxTick?: number;
+  /** Reloading the board from the server after a rejoin. */
+  private resyncing = false;
+  private lastSyncKey = "";
   private tempShapes: Payload[] = [];
   private roomId: number;
   selectedTool: Tools;
@@ -340,7 +356,7 @@ export class Game {
   constructor(
     canvas: HTMLCanvasElement,
     roomId: number,
-    socket: WebSocket,
+    conn: RoomConnection,
     selectedTool: Tools,
     private startInteracting: () => void,
     private onStopInteracting: () => void,
@@ -349,7 +365,7 @@ export class Game {
   ) {
     this.canvas = canvas;
     this.ctx = canvas.getContext("2d")!;
-    this.socket = socket;
+    this.conn = conn;
     this.selectedTool = selectedTool;
     this.roomId = roomId;
     this.resizeObserver = new ResizeObserver(this.handleResize);
@@ -362,6 +378,7 @@ export class Game {
     this.init();
     this.initSocket();
     this.initEvents();
+    this.outboxTick = window.setInterval(() => this.flushOutbox(), 1_000);
     // Now that this canvas is listening: who's here already?
     this.sendRaw({ type: "presence-request", roomId: this.roomId });
   }
@@ -488,8 +505,8 @@ export class Game {
 
   // extablishes connectiona at boot
   private initSocket() {
-    this.socket.onmessage = (e) => {
-      const data = JSON.parse(e.data);
+    this.conn.onRejoin = () => this.rejoined();
+    this.conn.onMessage = (data) => {
       if (data.type === "cursor") {
         this.cursors.set(data.connId, {
           x: data.x,
@@ -541,6 +558,7 @@ export class Game {
       } else if (data.type === "cursor-leave") {
         if (this.cursors.delete(data.connId)) this.render();
       } else if (data.type === "broadcasted") {
+        this.confirm(data.message);
         try {
           const message = JSON.parse(data.message);
           this.handleSocketMessage(message);
@@ -670,6 +688,9 @@ export class Game {
     if (this.readOnly === on) return;
     this.readOnly = on;
     if (!on) return;
+    // Writes still waiting can't be saved any more: the server refuses viewers'.
+    this.outbox = [];
+    this.emitSync();
     this.detachTextEditor(); // the server would refuse it anyway
     this.drawing.active = false;
     this.pencilPoints = [];
@@ -1005,13 +1026,7 @@ export class Game {
     } else {
       message = payload;
     }
-    this.socket.send(
-      JSON.stringify({
-        type: "chat",
-        roomId: this.roomId,
-        message: JSON.stringify(message),
-      })
-    );
+    this.sendShape(message);
     // Whoever moves a shape also saves where its connectors now end.
     if (message?.shape && message.shape.type !== "line" && message.function === "move")
       this.sendConnectorsOf(message.id);
@@ -1969,13 +1984,7 @@ export class Game {
               payload,
             });
 
-            this.socket.send(
-              JSON.stringify({
-                type: "chat",
-                roomId: this.roomId,
-                message: JSON.stringify(payload),
-              })
-            );
+            this.sendShape(payload);
             this.tempShapes.push(payload);
             this.finishedShape(payload);
           }
@@ -1985,10 +1994,115 @@ export class Game {
   };
 
   // --- Live cursors (sent throttled; relayed by the server, never stored) ---
+  /** Sends now or never: cursors, lasers, views. Shape writes go through sendShape. */
   private sendRaw(message: object) {
-    if (this.socket.readyState === WebSocket.OPEN) {
-      this.socket.send(JSON.stringify(message));
+    this.conn.send(message);
+  }
+
+  // --- Saving: the outbox ---
+
+  /**
+   * Queues a shape write and sends it if the link is up. It stays queued
+   * until the server echoes it back, so nothing is lost to a dropped link:
+   * it goes again on the next rejoin.
+   */
+  private sendShape(message: { id?: string; function?: string }) {
+    const id = String(message.id ?? "");
+    const fn = String(message.function ?? "");
+    // Only the latest position of a shape matters: an older queued move is replaced.
+    if (fn === "move") this.outbox = this.outbox.filter((o) => !(o.fn === "move" && o.id === id));
+    this.outbox.push({ id, fn, text: JSON.stringify(message), sentAt: 0 });
+    this.flushOutbox();
+  }
+
+  /** Sends what's unsent, and re-sends what's gone unconfirmed too long. */
+  private flushOutbox(force = false) {
+    const now = Date.now();
+    for (const item of this.outbox) {
+      if (!force && item.sentAt && now - item.sentAt < RESEND_AFTER_MS) continue;
+      if (!this.conn.send({ type: "chat", roomId: this.roomId, message: item.text })) break;
+      item.sentAt = now;
     }
+    this.emitSync();
+  }
+
+  /** The server echoed a write: if it was ours, it's saved. */
+  private confirm(text: unknown) {
+    const i = this.outbox.findIndex((o) => o.text === text);
+    if (i === -1) return;
+    this.outbox.splice(i, 1);
+    this.emitSync();
+  }
+
+  /** Tells the UI how saving is going (only when that changes). */
+  private emitSync() {
+    const now = Date.now();
+    const stale = this.outbox.some((o) => !o.sentAt || now - o.sentAt >= RESEND_AFTER_MS);
+    const key = `${this.outbox.length}:${stale}:${this.resyncing}`;
+    if (key === this.lastSyncKey) return;
+    this.lastSyncKey = key;
+    this.onRoomEvent?.({ type: "sync", pending: this.outbox.length, stale, resyncing: this.resyncing });
+  }
+
+  /** Writes not yet confirmed: the page warns before closing while there are any. */
+  public get unsaved(): number {
+    return this.outbox.length;
+  }
+
+  /**
+   * Back in the room after a drop: send what's waiting, then reload the
+   * board, which may have changed while we were away.
+   */
+  private async rejoined() {
+    // Our old connection is gone for everyone; so are theirs, to us.
+    this.peers.clear();
+    this.cursors.clear();
+    this.following = null;
+    this.emitPresence();
+    this.sendRaw({ type: "presence-request", roomId: this.roomId });
+    this.lastViewportKey = "";
+    this.queueViewport();
+
+    this.resyncing = true;
+    this.flushOutbox(true);
+    const start = Date.now();
+    while (this.outbox.length && Date.now() - start < REJOIN_SETTLE_MS) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    try {
+      this.reconcile(this.processShapes(await fetchShapes(this.roomId)));
+    } catch {
+      // Couldn't load: keep what's on screen; the next rejoin tries again.
+    }
+    this.resyncing = false;
+    this.emitSync();
+  }
+
+  /**
+   * Makes the board match the server's, except shapes with writes still
+   * waiting, which keep their local state. Shapes are updated in place, as
+   * the selection holds references to them.
+   */
+  private reconcile(server: Payload[]) {
+    const waiting = new Set(this.outbox.map((o) => o.id));
+    const local = new Map(this.tempShapes.map((s) => [s.id, s]));
+    const next: Payload[] = [];
+    for (const s of server) {
+      const mine = local.get(s.id);
+      if (mine && !waiting.has(s.id)) Object.assign(mine, s);
+      if (mine) next.push(mine);
+      else if (!waiting.has(s.id)) next.push(s);
+    }
+    const onServer = new Set(server.map((s) => s.id));
+    for (const s of this.tempShapes) if (!onServer.has(s.id) && waiting.has(s.id)) next.push(s);
+    this.tempShapes = next;
+    const kept = new Set(next);
+    const sel = this.selection.selectedShapes.filter((s) => kept.has(s));
+    if (sel.length !== this.selection.selectedShapes.length) {
+      this.selection.selectedShapes = sel;
+      this.selection.selectedShape = sel[0];
+    }
+    this.render(); // also reports the selection count
   }
 
   private queueCursor(pos: { x: number; y: number }) {
@@ -2239,13 +2353,7 @@ export class Game {
         id: tempShape.id,
         timestamp: Date.now(),
       };
-      this.socket.send(
-        JSON.stringify({
-          type: "chat",
-          roomId: this.roomId,
-          message: JSON.stringify(eraseMessage),
-        })
-      );
+      this.sendShape(eraseMessage);
       this.render();
     }
   }
@@ -3851,6 +3959,9 @@ export class Game {
   }
   cleanup() {
     cancelAnimationFrame(this.frame);
+    clearInterval(this.outboxTick);
+    this.conn.onMessage = undefined;
+    this.conn.onRejoin = undefined;
     this.canvas.removeEventListener("mousedown", this.onMouseDown);
     this.canvas.removeEventListener("mousemove", this.onMouseMove);
     this.canvas.removeEventListener("mouseup", this.onMouseUp);

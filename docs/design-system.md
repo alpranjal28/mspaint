@@ -290,6 +290,21 @@ Re-center, Export, Live.
   requests included ("Asked to view").
 - The live join prompt says "wants to view this room" for view-only requests.
 
+### Connection
+
+- The canvas never disappears when the link drops. A `sun` banner, bottom
+  centre, says "Connection lost. Retrying in Ns" with a "Retry now" button,
+  and what happens to edits: "2 changes waiting. Keep going: they'll save
+  when you're back."
+- Back online: "Saving N changes…" or "Catching up…" (a dark pill with a
+  spinner) while the queue and board sync, then a `mint` "Back online.
+  Everything's saved." for 3s. Nothing shows while all is well.
+- The action bar's dot is `mint` "Live" or a pulsing `sun` "Offline".
+- With changes not yet saved, "Rooms" takes two clicks ("2 changes not
+  saved. Leave anyway?"), and closing the tab asks first.
+- Only the very first connection failing shows the full "Lost the line."
+  screen.
+
 ### Touch
 
 - One finger acts as the mouse, with whatever tool is active.
