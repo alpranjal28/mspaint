@@ -913,24 +913,15 @@ app.get("/chats/:slug", middleware, async (req, res) => {
   }
 });
 
-// Permanently delete shapes that have been soft deleted for more than 24 hours
-const MS_IN_24_HOURS = 24 * 60 * 60 * 1000;
-
+// Erased shapes stay a day, so undo can bring them back, then go for good,
+// with the comments on them (see purge_erased_shapes in the migrations).
+const ERASED_KEEP_MS = 24 * 60 * 60 * 1000;
 setInterval(
   async () => {
-    const cutoff = new Date(Date.now() - MS_IN_24_HOURS);
+    const cutoff = new Date(Date.now() - ERASED_KEEP_MS);
     try {
-      const result = await prismaClient.chat.deleteMany({
-        where: {
-          erased: true,
-          updatedAt: { lt: cutoff },
-        },
-      });
-      if (result.count > 0) {
-        console.log(
-          `Permanently deleted ${result.count} shapes (erased > 24h)`
-        );
-      }
+      const [row] = await prismaClient.$queryRaw<{ n: number }[]>`SELECT purge_erased_shapes(${cutoff}::timestamp(3)) AS n`;
+      if (row?.n) console.log(`Permanently deleted ${row.n} shapes (erased > 24h), with their comments`);
     } catch (err) {
       console.error("Error during permanent shape cleanup:", err);
     }

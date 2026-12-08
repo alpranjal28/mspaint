@@ -44,7 +44,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Game, STICKY_DEFAULT_COLOR, type ExportFormat } from "../draw/Game";
-import { fetchComments, markMentionsRead, type Person, type RoomComment } from "../draw/http";
+import { markMentionsRead } from "../draw/http";
+import { useComments } from "./useComments";
 import { CommentsPanel } from "./CommentsPanel";
 import type { LinkState, RoomConnection } from "../draw/connection";
 import { Spinner } from "./ui/PageLoader";
@@ -1003,26 +1004,19 @@ export default function Canvas({
   const [presenting, setPresenting] = useState<PresentState | null>(null);
 
   // --- Comments ---
-  const [comments, setComments] = useState<RoomComment[]>([]);
-  const [commentsLoaded, setCommentsLoaded] = useState(false);
-  const [me, setMe] = useState<{ id: string; owner: boolean } | null>(null);
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentDraft, setCommentDraft] = useState<string | null>(null);
   const [commentFocus, setCommentFocus] = useState<string | null>(null);
   const [commentHint, setCommentHint] = useState<string | null>(null);
   const [showResolved, setShowResolved] = useState(false);
   const [missingShapes, setMissingShapes] = useState<Set<string>>(new Set());
-  const [people, setPeople] = useState<Person[]>([]);
-  // Comments that mention me, not yet seen: the badge on the Comment tool.
-  const [unread, setUnread] = useState<Set<string>>(new Set());
+  // The room's comments, live, with an outbox for writes (see useComments).
+  const room = useComments(roomId, conn, link, (id) => !!gameRef.current?.unsavedShape(id));
+  const { comments, unread, setUnread } = room;
+  const commentsRef = useRef(room);
+  commentsRef.current = room;
   // Those seen in this opening of the panel: flagged "Mentions you" until it closes.
   const [fresh, setFresh] = useState<Set<string>>(new Set());
-  const meRef = useRef(me);
-  meRef.current = me;
-  // Writes waiting for the server's word, by comment id.
-  const commentWaits = useRef(
-    new Map<string, { done: () => void; fail: (message: string) => void; timer: number }>()
-  );
   const presentingRef = useRef(false);
   presentingRef.current = !!presenting;
   // Remembered per browser: it's a working preference, not part of the room.
@@ -1131,57 +1125,6 @@ export default function Canvas({
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-
-  /** The server answered a comment write: echoed it (ok) or refused it. */
-  function settleComment(id: string, error?: string) {
-    const wait = commentWaits.current.get(id);
-    if (!wait) return;
-    commentWaits.current.delete(id);
-    clearTimeout(wait.timer);
-    if (error) wait.fail(error);
-    else wait.done();
-  }
-
-  /** Sends a comment write and waits for the room to hear it. */
-  const commentWrite = (id: string, message: object) =>
-    new Promise<void>((done, reject) => {
-      const fail = (m: string) => reject(new Error(m));
-      if (!conn.send({ type: "comment", roomId, id, ...message })) {
-        return fail("You're offline. Try again once you're back.");
-      }
-      const timer = window.setTimeout(() => {
-        commentWaits.current.delete(id);
-        fail("No answer from the server. Try again.");
-      }, 8_000);
-      commentWaits.current.set(id, { done, fail, timer });
-    });
-
-  const postComment = async (body: string, to: { shapeId: string } | { parentId: string }, mentions: string[] = []) => {
-    const id = crypto.randomUUID();
-    await commentWrite(id, { op: "add", body, ...to, ...(mentions.length && { mentions }) });
-    if ("shapeId" in to) setCommentDraft(null);
-  };
-
-  // Load on open, and again after each reconnect (changes made meanwhile).
-  const linkOpen = link === "open";
-  useEffect(() => {
-    if (!linkOpen) return;
-    let cancelled = false;
-    fetchComments(roomId).then(
-      (data) => {
-        if (cancelled) return;
-        setComments(data.comments);
-        setMe(data.me);
-        setPeople(data.people ?? []);
-        setUnread(new Set(data.unread ?? []));
-        setCommentsLoaded(true);
-      },
-      () => !cancelled && setCommentsLoaded(true)
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [roomId, linkOpen]);
 
   // Opening the panel shows what mentions me, which counts as seeing it:
   // flag those threads for now, and clear the badge (here and on the server).
@@ -1293,33 +1236,8 @@ export default function Canvas({
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
             setGrouping({ canGroup: !!event.canGroup, canUngroup: !!event.canUngroup });
-          } else if (event.type === "comment") {
-            const c = event.comment as RoomComment;
-            const myId = meRef.current?.id;
-            setComments((list) => {
-              const i = list.findIndex((x) => x.id === c.id);
-              if (i < 0) {
-                // Someone mentioned me just now.
-                if (myId && c.author.id !== myId && c.mentions?.some((m) => m.id === myId)) {
-                  setUnread((u) => new Set(u).add(c.id));
-                }
-                return [...list, c];
-              }
-              const next = list.slice();
-              next[i] = c;
-              return next;
-            });
-            settleComment(c.id);
-          } else if (event.type === "comment-deleted") {
-            const id = event.id as string;
-            setComments((list) => {
-              const gone = new Set(list.filter((c) => c.id === id || c.parentId === id).map((c) => c.id));
-              setUnread((u) => (u.size ? new Set([...u].filter((x) => !gone.has(x))) : u));
-              return list.filter((c) => !gone.has(c.id));
-            });
-            settleComment(id);
-          } else if (event.type === "comment-error") {
-            settleComment(event.id as string, (event.message as string) || "That didn't work");
+          } else if (commentsRef.current.onEvent(event)) {
+            // comment, comment-deleted, comment-error: handled in useComments.
           } else if (event.type === "comment-open") {
             setCommentsOpen(true);
             setCommentFocus(event.shapeId as string);
@@ -1370,7 +1288,7 @@ export default function Canvas({
   // Closing the tab with changes not yet saved: the browser asks first.
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if (!gameRef.current?.unsaved) return;
+      if (!gameRef.current?.unsaved && !commentsRef.current.unsaved) return;
       e.preventDefault();
       e.returnValue = "";
     };
@@ -1432,7 +1350,7 @@ export default function Canvas({
         <Link
           href="/room"
           onClick={(e) => {
-            if (!sync.pending || leaveArmed) return;
+            if (!(sync.pending + room.unsaved) || leaveArmed) return;
             e.preventDefault();
             setLeaveArmed(true);
           }}
@@ -1452,7 +1370,7 @@ export default function Canvas({
             role="alert"
             className="absolute left-0 top-full mt-2 w-max max-w-[16rem] rounded-xl bg-sun px-3 py-2 text-sm font-semibold text-ink shadow-2xl shadow-black/40"
           >
-            {changes(sync.pending)} not saved. Click again to leave anyway.
+            {changes(sync.pending + room.unsaved)} not saved. Click again to leave anyway.
           </p>
         )}
       </div>
@@ -1675,9 +1593,13 @@ export default function Canvas({
         <CommentsPanel
           className={`fixed inset-x-3 bottom-20 top-[7.5rem] z-20 transition-opacity duration-200 sm:left-auto sm:right-6 sm:top-36 sm:w-80 md:bottom-24 xl:top-24 ${fade}`}
           comments={comments}
-          loaded={commentsLoaded}
-          me={me}
-          people={people}
+          loaded={room.loaded}
+          me={room.me}
+          people={room.people}
+          pending={room.pending}
+          offline={link !== "open"}
+          error={room.error}
+          onDismissError={room.clearError}
           fresh={fresh}
           missing={missingShapes}
           active={commentFocus}
@@ -1689,9 +1611,12 @@ export default function Canvas({
             setCommentFocus(id);
             game?.focusShape(id);
           }}
-          onPost={postComment}
-          onResolve={(id, resolved) => commentWrite(id, { op: "resolve", resolved })}
-          onDelete={(id) => commentWrite(id, { op: "delete" })}
+          onPost={async (body, to, mentions) => {
+            await room.post(body, to, mentions);
+            if ("shapeId" in to) setCommentDraft(null);
+          }}
+          onResolve={room.resolve}
+          onDelete={room.remove}
           onCancelDraft={() => setCommentDraft(null)}
           onToggleResolved={() => setShowResolved((on) => !on)}
           onClose={() => {

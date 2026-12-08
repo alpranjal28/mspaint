@@ -17,7 +17,13 @@ function ago(iso: string): string {
 export type Thread = { root: RoomComment; replies: RoomComment[] };
 
 /** Who can be @mentioned, and who's reading. */
-const People = createContext<{ people: Person[]; me: { id: string } | null }>({ people: [], me: null });
+const People = createContext<{
+  people: Person[];
+  me: { id: string } | null;
+  /** Comments of mine the room hasn't confirmed yet, and whether we're offline. */
+  pending?: Set<string>;
+  offline?: boolean;
+}>({ people: [], me: null });
 
 /** The "@part" being typed just before the caret, if any. */
 function mentionQuery(text: string, caret: number): { start: number; query: string } | null {
@@ -265,12 +271,20 @@ function CommentRow({
 }) {
   const [confirm, setConfirm] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { pending, offline } = useContext(People);
+  const waiting = !!pending?.has(c.id);
   return (
-    <li className="group">
+    <li className="group" data-pending={waiting || undefined}>
       <p className="flex items-baseline gap-2 text-xs">
         <span className="font-semibold text-white">{c.author.username}</span>
-        <span className="text-white/45">{ago(c.createdAt)}</span>
-        {canDelete && !confirm && (
+        {waiting ? (
+          <span className="text-sun" title="It's saved here and goes to the room as soon as it can">
+            {offline ? "Waiting for the connection" : "Sending…"}
+          </span>
+        ) : (
+          <span className="text-white/45">{ago(c.createdAt)}</span>
+        )}
+        {canDelete && !confirm && !waiting && (
           <button
             type="button"
             onClick={() => setConfirm(true)}
@@ -405,6 +419,10 @@ export function CommentsPanel({
   loaded,
   me,
   people,
+  pending,
+  offline = false,
+  error,
+  onDismissError,
   fresh,
   missing,
   active,
@@ -425,6 +443,12 @@ export function CommentsPanel({
   loaded: boolean;
   me: { id: string; owner: boolean } | null;
   people: Person[];
+  /** Comments of mine not yet confirmed by the room (outbox). */
+  pending?: Set<string>;
+  offline?: boolean;
+  /** A queued write the room refused. */
+  error?: string | null;
+  onDismissError?: () => void;
   /** Comments that mention you, new since the panel opened. */
   fresh: Set<string>;
   /** Shapes that are gone (erased); their threads stay. */
@@ -451,7 +475,7 @@ export function CommentsPanel({
   const shown = showResolved ? [...open, ...resolved] : open;
   const where = (shapeId: string) => describe(shapeId) ?? "Deleted shape";
   return (
-    <People.Provider value={{ people, me }}>
+    <People.Provider value={{ people, me, pending, offline }}>
     <aside
       role="region"
       aria-label="Comments"
@@ -495,6 +519,19 @@ export function CommentsPanel({
               onCancel={onCancelDraft}
             />
           </section>
+        )}
+        {error && (
+          <p role="alert" className="flex items-start gap-2 rounded-xl bg-vermilion/15 px-3 py-2 text-sm text-white">
+            <span className="flex-1">{error}</span>
+            <button
+              type="button"
+              onClick={onDismissError}
+              className="rounded p-0.5 text-white/60 hover:text-white"
+              aria-label="Dismiss"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </p>
         )}
         {hint && !draft && <p className="rounded-xl bg-white/5 px-3 py-2 text-sm text-white/70">{hint}</p>}
         {!loaded ? (

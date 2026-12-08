@@ -477,8 +477,13 @@ where no other shape is. Viewers can comment.
   pointed to has a sun border and scrolls into view. "Deleted shape" marks a
   thread whose shape was erased.
 - **Writing:** `Enter` posts, `Shift+Enter` adds a new line, and `Esc` clears
-  the box, or cancels when it's empty. The text stays until the server has
-  it, and failures show under the box in vermilion.
+  the box, or cancels when it's empty. Online, the text stays until the
+  server has it (up to 8s), and failures show under the box in vermilion.
+  Offline, posting still works: the comment shows at once.
+- **Unconfirmed:** a comment the room hasn't confirmed shows sun "Sending…"
+  (or "Waiting for the connection" while offline) in place of its time, and
+  has no bin yet. A queued write the room later refuses is undone, with a
+  dismissable banner at the top of the panel (vermilion tint, white text).
 - **@mentions:** typing `@` in a comment box lists the room's people
   (names that start with the text first, at most six). Arrow keys move
   through the list, `Enter` or `Tab` picks and `Esc` closes. In posted

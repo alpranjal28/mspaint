@@ -600,18 +600,27 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
           const members = new Set([room?.adminId, ...(room?.participants.map((p) => p.userId) ?? [])]);
           mentioned = asked.filter((m) => m !== userId && members.has(m));
         }
-        const row = await prismaClient.comment.create({
-          data: {
-            id,
-            roomId,
-            shapeId,
-            parentId,
-            userId,
-            body,
-            mentions: { create: mentioned.map((m) => ({ userId: m, roomId })) },
-          },
-          select: commentSelect,
-        });
+        let row;
+        try {
+          row = await prismaClient.comment.create({
+            data: {
+              id,
+              roomId,
+              shapeId,
+              parentId,
+              userId,
+              body,
+              mentions: { create: mentioned.map((m) => ({ userId: m, roomId })) },
+            },
+            select: commentSelect,
+          });
+        } catch (e) {
+          // Two copies of a re-sent add at once: the other one stored it.
+          if ((e as { code?: string }).code !== "P2002") throw e;
+          const stored = await prismaClient.comment.findFirst({ where: { id, roomId }, select: commentSelect });
+          if (!stored) return fail("That comment id is taken");
+          return send(ws, { type: "comment", roomId, comment: await commentOut(stored) });
+        }
         return toRoom(roomId, { type: "comment", roomId, comment: await commentOut(row) });
       }
 
@@ -773,10 +782,30 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         return;
       }
       if (action === "un-erase" && shapeId) {
-        await prismaClient.chat.updateMany({
+        const restored = await prismaClient.chat.updateMany({
           where: { shapeId: shapeId, roomId: roomId },
           data: { erased: false },
         });
+        if (restored.count === 0) {
+          // Gone for good: purged a day after its erase. The client still
+          // had it in its undo history and sent the whole shape along, so
+          // store it afresh. (Comments on it were purged with it.)
+          let shape: any;
+          try {
+            shape = JSON.parse(messageContent);
+          } catch {}
+          if (shape?.shape && typeof shape.shape === "object" && shape.id === shapeId) {
+            await prismaClient.chat.create({
+              data: {
+                roomId,
+                userId,
+                shapeId: String(shapeId),
+                erased: false,
+                message: JSON.stringify({ ...shape, function: "draw" }),
+              },
+            });
+          }
+        }
         // The restored shape rides along, so clients needn't reload the
         // board to get it back.
         const row = await prismaClient.chat.findFirst({

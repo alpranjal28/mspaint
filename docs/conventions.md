@@ -140,13 +140,32 @@ resolved state. A thread is a root comment (`parentId` null) on a `shapeId`,
 plus its replies. Resolving is per thread, on the root. `shapeId` is not a
 foreign key, because shapes are `Chat` rows found by id. A comment outlives
 its shape being erased, and the panel shows "Deleted shape" until undo
-brings the shape back.
+brings the shape back. When the erased shape is purged (see
+[Erased shapes](#erased-shapes)), its comments and their mentions go with it.
 
-The client keeps comments in React (`Canvas.tsx` and `CommentsPanel.tsx`).
-It loads them with `fetchComments()` on open and again after each
-reconnect. Writes go over the WebSocket and wait for the room's echo, with
-an 8s timeout, and the text stays in the box until then. Offline, a write
-is refused at once with a message; comments have no outbox. `Game` only
+The client keeps comments in React: the data in `useComments.ts`, the panel
+in `CommentsPanel.tsx`. It loads them with `fetchComments()` on open and
+again after each reconnect; changes that arrive live during a load win over
+the load. Writes (add, resolve, reopen, delete) go through an **outbox**,
+like shapes:
+
+- They show at once. An unconfirmed comment reads "Sending…", or "Waiting
+  for the connection" while offline.
+- Online, the composer waits up to 8s for the echo, so a refusal keeps the
+  text in the box. Offline, it clears at once and the write waits.
+- Unanswered writes are re-sent every 8s, and all of them on each new link.
+  Re-sends are safe: an `add` is stored once by its client-made id, resolve
+  sets a state, and a delete answered "gone" counts as done.
+- A write that builds on another waits for it. A reply or resolve waits for
+  its thread's `add`, and a new thread waits for its shape to leave `Game`'s
+  outbox (`game.unsavedShape(id)`). The server handles messages side by
+  side, so sent together the later one could arrive first.
+- A refused write that nobody is waiting on (it was queued) is undone and
+  shown in a banner in the panel.
+- The leave guard and the tab-close warning count comment writes as unsaved
+  changes too.
+
+`Game` only
 draws the pins (`setCommentPins()`) and reports clicks on them and on
 shapes with the Comment tool as `comment-open` and `comment-new` events. It
 reports shapes that are gone as `comment-missing`.
@@ -179,6 +198,9 @@ shortcuts apply.
   inlined as data URLs. It implements only what the drawing code uses. If
   drawing code starts using another context method, add it there, or SVG
   export breaks. Clip, opacity and shadow on text go on a wrapping `<g>`.
+  `e2e/tests/canvas/svg-coverage.spec.ts` exports a board with every kind
+  of shape both ways and compares the SVG with the PNG tile by tile. When
+  you add a shape, kind, fill or decoration, add it to that board.
 - **PDF** (`draw/pdf.ts`, no library) is one page the size of the area, at
   96 px to the inch, holding the 2x bitmap deflated: exact, but not vector.
 - With one frame exported, its name goes in the file name.
@@ -410,7 +432,7 @@ minutes."
 | `role` | The owner changed your `role` in `roomId`. Switch the canvas to or from read-only. |
 | `subscribe-pending` | Waiting for the owner. Show the waiting screen and stay connected. |
 | `subscribe-error` | Not allowed, or declined (`message` says which) |
-| `broadcasted` | A shape change, to everyone in the room **including the sender**, after it's stored. `message` is exactly the text the sender sent: that's its confirmation, so never rebuild it. A `draw` whose id is already stored (and not erased) is a re-send: it's confirmed to the sender only and not stored again. An `un-erase` also carries `stored`, the restored shape. Writes with no shape id or an unknown `function` are dropped, not stored. |
+| `broadcasted` | A shape change, to everyone in the room **including the sender**, after it's stored. `message` is exactly the text the sender sent: that's its confirmation, so never rebuild it. A `draw` whose id is already stored (and not erased) is a re-send: it's confirmed to the sender only and not stored again. An `un-erase` also carries `stored`, the restored shape; if the row was purged and the message carries the shape, it is stored again and `stored` is that new row (`function: "draw"`). Writes with no shape id or an unknown `function` are dropped, not stored. |
 | `pong` | Reply to `ping` |
 | `cursor` / `cursor-leave` | Someone else's cursor (`connId`, `username`) |
 | `presence` | Everyone else in the room: `users: {connId, userId, username, viewport}[]` |
@@ -446,6 +468,20 @@ it has open and:
 So any membership change made over HTTP reaches open canvases within about
 2s, with no extra wiring. Keep it that way: don't make the HTTP server call
 the WS server.
+
+## Erased shapes
+
+An erase only marks the row (`erased = true`), so undo can restore it with
+`un-erase`. Each hourly run of the HTTP server calls the SQL function
+`purge_erased_shapes(cutoff)`, defined in a migration. It deletes rows
+erased more than a day ago (`ERASED_KEEP_MS`), and in the same statement any
+comment on a purged shape (and its mentions), unless the room still holds a
+live row with that shape id.
+
+Undo can still come after the purge. So the client sends the whole shape in
+an `un-erase`, and the server stores it again as a `draw` when there is no
+row left to restore. An `un-erase` with only an id (from an older client)
+restores nothing then.
 
 ## Database and migrations
 

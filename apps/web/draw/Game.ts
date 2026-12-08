@@ -1412,10 +1412,11 @@ export class Game {
       case "erase":
         if (isUndo) {
           this.tempShapes.push({ ...action.payload, timestamp: Date.now() });
-          // Send un-erase message to backend for soft delete undo
+          // Un-erase the stored row. The whole shape rides along: if the row
+          // was purged (a day after the erase), the server stores it afresh.
           this.sendShapeMessage({
+            ...action.payload,
             function: "un-erase",
-            id: action.payload.id,
             timestamp: Date.now(),
           });
         } else {
@@ -2881,6 +2882,11 @@ export class Game {
   public get unsaved(): number {
     return this.outbox.length;
   }
+  /** Whether a write of this shape is still waiting to be saved. */
+  public unsavedShape(id: string): boolean {
+    return this.outbox.some((o) => o.id === id);
+  }
+
 
   /**
    * Back in the room after a drop: send what's waiting, then reload the
@@ -4302,7 +4308,9 @@ export class Game {
       // A file opened elsewhere has no page fonts by these names: say what
       // kind of font each is, in case embedding them fails.
       const families = [this.fontFamily, this.handFamily];
-      this.fontFamily = `${families[0]}, system-ui, sans-serif`;
+      if (!/\b(sans-serif|serif|monospace|system-ui)\s*$/.test(this.fontFamily)) {
+        this.fontFamily = `${families[0]}, system-ui, sans-serif`;
+      }
       try {
         this.drawExport(svg as unknown as CanvasRenderingContext2D, area, 1);
       } finally {

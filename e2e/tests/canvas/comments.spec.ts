@@ -154,6 +154,7 @@ test("comments: @mention someone; they get a badge until they look", async ({ pa
     await page.waitForTimeout(600);
     await page.keyboard.press("c");
     await page.mouse.click(400, 275);
+    await expect(page.getByRole("textbox", { name: "New comment" })).toBeFocused();
     await page.keyboard.type("Hey @b");
     const list = page.getByRole("listbox", { name: "Mention someone" });
     await expect(list.getByRole("option")).toHaveText(["bob"]);
