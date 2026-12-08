@@ -5,6 +5,7 @@ import { trustProxySetting } from "./rateLimit.js";
 import { startPurge } from "./purge.js";
 import { auth } from "./routes/auth.js";
 import { comments } from "./routes/comments.js";
+import { images } from "./routes/images.js";
 import { members } from "./routes/members.js";
 import { rooms } from "./routes/rooms.js";
 
@@ -36,6 +37,7 @@ app.use(auth);
 app.use(rooms);
 app.use(comments);
 app.use(members);
+app.use(images);
 
 startPurge();
 

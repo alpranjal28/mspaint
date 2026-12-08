@@ -198,6 +198,9 @@ shortcuts apply.
   inlined as data URLs. It implements only what the drawing code uses. If
   drawing code starts using another context method, add it there, or SVG
   export breaks. Clip, opacity and shadow on text go on a wrapping `<g>`.
+  Images go in as `<image>` with their own bytes as a data URL
+  (`svg.imageSources`, filled in before drawing).
+- Every export waits for the pictures in it to load (`loadImages()`).
   `e2e/tests/canvas/svg-coverage.spec.ts` exports a board with every kind
   of shape both ways and compares the SVG with the PNG tile by tile. When
   you add a shape, kind, fill or decoration, add it to that board.
@@ -254,6 +257,10 @@ version.
     A shape is in a frame when its bounds lie wholly inside
     (`frameContents()`); it is not stored on the shape. Old clients draw a
     rectangle.
+  - Images are `rect` with `kind: "image"` and `imageId`, with no style
+    fields (`isFillable()` and `canHaveLabel()` leave them out). The
+    picture is stretched to the box. Old clients draw an empty rectangle.
+    See [Images](#images).
   - Groups are a shared `group` id on each member, not a container shape.
     Selecting any member selects all of them (`expandGroups()`). A copy,
     duplicate or paste gets fresh group ids, so it never joins the original's
@@ -389,6 +396,8 @@ send cursors, the laser and their viewport.
 | `DELETE /room/:roomId/members/:userId` | owner | Remove a member (they are kicked live within about 2s) |
 | `POST /room/:roomId/share-code/reset` | owner | Issue a new share code. Existing members keep access. |
 | `POST /room/:roomId/view-code/reset` | owner | Issue a new view-only code. Existing members keep access. |
+| `POST /room/:roomId/images` | editor | Body: the file's bytes (any `Content-Type`). Stores a picture and returns `201 { id, mime, width, height }`. The server reads the type and size from the bytes; only PNG, JPEG, GIF and WebP are taken (`415` otherwise, SVG included). `413` over 3 MB a file, 8192 px a side or 20 megapixels, or 50 MB a room. Viewers get `403`. |
+| `GET /room/:roomId/images/:imageId` | member | The bytes, typed as stored, `nosniff`, a sandboxing CSP, cached for a year (ids never change). `404` for an image of another room. |
 | `GET /chats/:slug` | member | The room's `{ id, slug }` by name. `404` for anyone else, since names can be guessed. |
 
 CORS allows only listed origins, with credentials on. Set the list with
@@ -407,6 +416,7 @@ minutes."
 | `POST /signup` | 5 per hour | IP |
 | `POST /refresh-token` | 60 per 15 min | IP |
 | `POST /room/join` | 20 per 15 min | user |
+| `POST /room/:roomId/images` | 60 per 15 min | user |
 
 - Counters are **in memory, per process**: a restart clears them and two
   instances don't share them. Move them to Redis or Postgres before running
@@ -495,6 +505,33 @@ it has open and:
 So any membership change made over HTTP reaches open canvases within about
 2s, with no extra wiring. Keep it that way: don't make the HTTP server call
 the WS server.
+
+## Images
+
+Pictures are rows in the `Image` table (bytes in Postgres, so backups carry
+them), cascading with their room. A shape points at one by `imageId`. Copies
+of a shape share it.
+
+- **Adding** (`addImages()` in `Game`): paste an image (`onPaste`), or drop
+  files on the canvas (`onDrop`; other files are refused, never opened).
+  At most 10 at once. Each is read with `createImageBitmap`. Over 2560 px a
+  side, over 1 MB, or not a type the server keeps (BMP, say), it is shrunk
+  and re-encoded as WebP first. It is uploaded, then placed as one undo
+  step at the pointer, at its on-screen size (pixels / `devicePixelRatio`),
+  shrunk to 60% of the view. Images need a connection: there is no
+  offline outbox for uploads. A failed one shows in the "Images" notice.
+- **Showing:** `imageEntry(id)` fetches each picture once per canvas, as a
+  blob through `authedRequest`, and keeps the bitmap. Until it loads (or if
+  it can't), a dashed placeholder says so.
+- **Copying across rooms:** clipboard JSON carries `room`. Pasted in another
+  room, each image is fetched from the old room and uploaded to the new one
+  before the shapes are pasted, since an image is only served to its own
+  room's members.
+- **Clean-up:** after the shape purge, each hourly run calls
+  `purge_unused_images(cutoff)`, which deletes images over a day old that
+  no row in their room mentions. That covers uploads never placed, and
+  images whose shapes were purged. An erased shape still holds its image
+  until the shape itself is purged.
 
 ## Erased shapes
 

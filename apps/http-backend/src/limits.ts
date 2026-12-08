@@ -13,4 +13,6 @@ export const limits = {
   refreshIp: new Limiter(60, 15 * MIN),
   /** Share-code join attempts by one user (codes are guessable otherwise). */
   joinUser: new Limiter(20, 15 * MIN),
+  /** Images added by one user (a paste of several counts each). */
+  uploadUser: new Limiter(60, 15 * MIN),
 };

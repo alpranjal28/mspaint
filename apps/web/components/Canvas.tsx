@@ -1027,10 +1027,19 @@ export default function Canvas({
     localStorage.setItem("mspaint:note-color", c);
   };
   const [selectionCount, setSelectionCount] = useState(0);
+  // The selection is all pictures: no style panel for them.
+  const [onlyImages, setOnlyImages] = useState(false);
   const [grouping, setGrouping] = useState({ canGroup: false, canUngroup: false });
   // Frames in the room (for Present), and the one on show while presenting.
   const [frameCount, setFrameCount] = useState(0);
   const [presenting, setPresenting] = useState<PresentState | null>(null);
+  // Images being added (pasted, dropped), and the last thing that went wrong.
+  const [uploads, setUploads] = useState<{ pending: number; error: string | null }>({ pending: 0, error: null });
+  useEffect(() => {
+    if (!uploads.error) return;
+    const t = window.setTimeout(() => setUploads((u) => ({ ...u, error: null })), 6_000);
+    return () => clearTimeout(t);
+  }, [uploads.error]);
   // Someone else presenting to the room, and whether we're following along.
   const [roomPresenter, setRoomPresenter] = useState<{ username: string; watching: boolean } | null>(null);
 
@@ -1218,7 +1227,8 @@ export default function Canvas({
     selectedTool !== Tools.Laser &&
     selectedTool !== Tools.Comment &&
     // Frames have one look: a name and a quiet border.
-    selectedTool !== Tools.Frame;
+    selectedTool !== Tools.Frame &&
+    !(selectedTool === Tools.Interact && onlyImages);
 
   // View-only: the canvas refuses edits, and the tools that make them go.
   useEffect(() => {
@@ -1266,6 +1276,7 @@ export default function Canvas({
             setSelectedTool(event.tool as Tools);
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
+            setOnlyImages(!!event.onlyImages);
             setGrouping({ canGroup: !!event.canGroup, canUngroup: !!event.canUngroup });
           } else if (commentsRef.current.onEvent(event)) {
             // comment, comment-deleted, comment-error: handled in useComments.
@@ -1294,6 +1305,11 @@ export default function Canvas({
                   }
                 : null
             );
+          } else if (event.type === "images") {
+            const pending = event.pending as number;
+            const error = (event.error as string | null) ?? null;
+            // A new batch starting clears an old error; one ending may bring one.
+            setUploads((u) => ({ pending, error: error ?? (pending > u.pending ? null : u.error) }));
           } else if (event.type === "presenter") {
             const p = event.presenter as { username: string } | null;
             setRoomPresenter(p ? { username: p.username, watching: !!event.watching } : null);
@@ -1537,7 +1553,35 @@ export default function Canvas({
       })()}
 
       {/* Connection trouble, and recovery: bottom centre, above the quick actions */}
-      <div className="pointer-events-none fixed inset-x-3 bottom-20 z-30 flex justify-center md:bottom-24">
+      <div className="pointer-events-none fixed inset-x-3 bottom-20 z-30 flex flex-col items-center gap-2 md:bottom-24">
+        {(uploads.pending > 0 || uploads.error) && (
+          <div
+            role={uploads.error ? "alert" : "status"}
+            aria-label="Images"
+            className={`pointer-events-auto flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium shadow-2xl shadow-black/40 ${
+              uploads.error ? "bg-vermilion text-white" : "border border-white/10 bg-slate-panel/95 text-white/80"
+            }`}
+          >
+            {uploads.error ? (
+              <>
+                {uploads.error}
+                <button
+                  type="button"
+                  onClick={() => setUploads((u) => ({ ...u, error: null }))}
+                  className="-mr-2 rounded-full p-1 hover:bg-white/15"
+                  aria-label="Dismiss"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </>
+            ) : (
+              <>
+                <Spinner className="h-4 w-4" />
+                {uploads.pending === 1 ? "Adding the image…" : `Adding ${uploads.pending} images…`}
+              </>
+            )}
+          </div>
+        )}
         <ConnectionBanner conn={conn} link={link} sync={sync} />
       </div>
 

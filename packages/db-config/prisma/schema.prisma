@@ -26,6 +26,7 @@ model User {
   Chats         Chat[]
   comments      Comment[]
   mentions      CommentMention[]
+  images        Image[]
 }
 
 model Room {
@@ -43,6 +44,7 @@ model Room {
   participants RoomParticipant[]
   Chats        Chat[]
   comments     Comment[]
+  images       Image[]
 }
 
 model RoomParticipant {
@@ -129,6 +131,28 @@ model CommentMention {
   @@unique([commentId, userId])
   // "My unread mentions in this room."
   @@index([userId, roomId, readAt])
+}
+
+// A picture pasted or dropped onto a room's board. The shape (a rect of kind
+// "image") holds only its id; the bytes are here, served to the room's
+// members by GET /room/:roomId/images/:imageId. Only PNG, JPEG, GIF and WebP,
+// checked by their bytes, never by what the browser says.
+model Image {
+  id        String   @id @default(uuid())
+  roomId    Int
+  userId    String
+  mime      String
+  // Bytes, and pixel size (read from the file's header, not the client).
+  size      Int
+  width     Int
+  height    Int
+  data      Bytes
+  createdAt DateTime @default(now())
+  room      Room     @relation(fields: [roomId], references: [id], onDelete: Cascade)
+  user      User     @relation(fields: [userId], references: [id])
+
+  // A room's images, for its size quota and the hourly clean-up.
+  @@index([roomId, createdAt])
 }
 
 // ToDo: shapes schema with relations, add relations, make strict

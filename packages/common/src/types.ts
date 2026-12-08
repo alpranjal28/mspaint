@@ -56,3 +56,4 @@ export const RoleBody = z.object({
 export const MentionsReadBody = z.object({
   commentIds: z.array(z.string().max(64)).max(1000).optional(),
 });
+export const ImageParams = RoomParams.extend({ imageId: z.string().uuid("Invalid image ID") });

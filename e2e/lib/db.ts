@@ -64,6 +64,7 @@ export function deleteTestAccounts(): number {
   sql(`delete from "Comment" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "Chat" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "RoomParticipant" where "roomId" in (${rooms}) or "userId" in (${users})`);
+  sql(`delete from "Image" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "Room" where id in (${rooms})`);
   return Number(sql(`with d as (delete from "User" where id in (${users}) returning 1) select count(*) from d`));
 }

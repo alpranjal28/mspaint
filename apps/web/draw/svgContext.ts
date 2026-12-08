@@ -109,6 +109,8 @@ export class SvgContext {
   private filters = new Map<string, string>();
   /** Font families used by text, for embedding. */
   readonly fontsUsed = new Set<string>();
+  /** Pictures drawn with drawImage, as data URLs (the caller fills this in first). */
+  readonly imageSources = new Map<unknown, string>();
   /** Text is measured by a real canvas: the layout must match the screen's. */
   private measurer = document.createElement("canvas").getContext("2d")!;
 
@@ -372,6 +374,18 @@ export class SvgContext {
   }
   createLinearGradient(x0: number, y0: number, x1: number, y1: number) {
     return new SvgGradient(x0, y0, x1, y1);
+  }
+
+  // --- Images ---
+  /** A picture from imageSources, stretched to the box; anything else is skipped. */
+  drawImage(image: unknown, x: number, y: number, w: number, h: number) {
+    const src = this.imageSources.get(image);
+    if (!src || typeof w !== "number" || typeof h !== "number") return;
+    const m = this.state.m.map(fmt).join(" ");
+    // Like text: the clip on a group, read in the document's space.
+    const common = this.common();
+    const el = `<image transform="matrix(${m})" x="${fmt(x)}" y="${fmt(y)}" width="${fmt(w)}" height="${fmt(h)}" preserveAspectRatio="none" href="${src}"/>`;
+    this.body.push(common ? `<g${common}>${el}</g>` : el);
   }
 
   // --- Text ---

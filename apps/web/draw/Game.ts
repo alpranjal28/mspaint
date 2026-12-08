@@ -14,6 +14,8 @@ import {
   LEGACY_STYLE,
   TextProps,
   RectKind,
+  fetchImage,
+  uploadImage,
 } from "./http";
 
 // Extend Window interface to store mouse position
@@ -56,7 +58,7 @@ const LABEL_MIN_SIZE = 10;
 const LABEL_PAD = 8;
 type Box = { x: number; y: number; w: number; h: number };
 type Labelled = { label?: string };
-const canHaveLabel = (s: Shapes) => s.type === "rect" || s.type === "ellipse";
+const canHaveLabel = (s: Shapes) => (s.type === "rect" && s.kind !== "image") || s.type === "ellipse";
 // Eraser reach around the pointer, and the smallest drag that makes a shape
 // (a tap with a shape tool makes nothing), both in screen px.
 const ERASER_RADIUS = 10;
@@ -209,7 +211,7 @@ function pointInPolygon(p: Point, pts: Point[]) {
   return inside;
 }
 
-const isFillable = (shape: Shapes) => shape.type === "rect" || shape.type === "ellipse";
+const isFillable = (shape: Shapes) => (shape.type === "rect" && shape.kind !== "image") || shape.type === "ellipse";
 
 // --- Laser pointer ---
 // A fading trail, never stored: sent as batched "laser" messages that the
@@ -289,6 +291,65 @@ function tapeAngle(id: string) {
 }
 const newGroupId = () => `g${Math.random().toString(36).slice(2, 12)}`;
 
+// Images: pictures pasted or dropped on the board, stored by the HTTP API.
+const isImage = (s: Shapes) => s.type === "rect" && s.kind === "image";
+/** At most this many images from one paste or drop. */
+const IMAGE_PASTE_MAX = 10;
+/** Bigger than this (px, either side) is shrunk before upload. */
+const IMAGE_MAX_SIDE = 2560;
+/** Bigger than this (bytes) is re-encoded before upload; the server takes 3 MB. */
+const IMAGE_REENCODE_BYTES = 1024 * 1024;
+/** The types the server keeps as they are; anything else the browser can read is re-encoded. */
+const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
+/** A new image covers at most this share of the view. */
+const IMAGE_VIEW_SHARE = 0.6;
+/** Between images placed side by side, in world units. */
+const IMAGE_GAP = 24;
+
+/** Image files in a paste or drop, in order. */
+function imageFiles(data: DataTransfer | null | undefined): File[] {
+  if (!data) return [];
+  let files = [...data.files];
+  // Some sources list a pasted image only as an item.
+  if (!files.length) files = [...data.items].filter((i) => i.kind === "file").map((i) => i.getAsFile()!).filter(Boolean);
+  return files.filter((f) => f.type.startsWith("image/"));
+}
+
+/**
+ * A picture ready to upload: as it is when it's small and of a type the
+ * server keeps; otherwise shrunk to IMAGE_MAX_SIDE and re-encoded as WebP
+ * (which keeps transparency). Throws if the browser can't read it.
+ */
+async function prepareImage(file: Blob): Promise<{ blob: Blob; bitmap: ImageBitmap }> {
+  let bitmap: ImageBitmap;
+  try {
+    bitmap = await createImageBitmap(file);
+  } catch {
+    throw new Error("That file isn't an image that can be added");
+  }
+  const side = Math.max(bitmap.width, bitmap.height);
+  if (side <= IMAGE_MAX_SIDE && IMAGE_TYPES.includes(file.type) && file.size <= IMAGE_REENCODE_BYTES) {
+    return { blob: file, bitmap };
+  }
+  const k = Math.min(1, IMAGE_MAX_SIDE / side);
+  const c = document.createElement("canvas");
+  c.width = Math.max(1, Math.round(bitmap.width * k));
+  c.height = Math.max(1, Math.round(bitmap.height * k));
+  c.getContext("2d")!.drawImage(bitmap, 0, 0, c.width, c.height);
+  bitmap.close();
+  const blob = await new Promise<Blob | null>((resolve) => c.toBlob(resolve, "image/webp", 0.9));
+  if (!blob) throw new Error("That image couldn't be read");
+  return { blob, bitmap: await createImageBitmap(blob) };
+}
+
+const dataUrlOf = (blob: Blob) =>
+  new Promise<string>((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(r.result as string);
+    r.onerror = () => reject(r.error);
+    r.readAsDataURL(blob);
+  });
+
 // Frames: named areas. The name sits above the top-left corner, in world units.
 const isFrame = (s: Shapes) => s.type === "rect" && s.kind === "frame";
 const FRAME_NAME_SIZE = 14;
@@ -313,8 +374,12 @@ const CLIPBOARD_TYPE = "draw.app/shapes";
 const PASTE_MAX_SHAPES = 2000;
 const PASTE_MAX_TEXT = 10_000;
 
-/** Shapes from clipboard text, or null if it isn't ours. Checked: it may come from anywhere. */
-function readClipboardShapes(text: string): Payload[] | null {
+/**
+ * Shapes from clipboard text, and the room they were copied in (missing on
+ * copies from before images), or null if it isn't ours. Checked: it may
+ * come from anywhere.
+ */
+function readClipboardShapes(text: string): { shapes: Payload[]; room?: number } | null {
   if (!text.startsWith("{") || !text.includes(CLIPBOARD_TYPE)) return null;
   let data: any;
   try {
@@ -327,7 +392,7 @@ function readClipboardShapes(text: string): Payload[] | null {
     p && typeof p === "object" && typeof p.id === "string" && p.shape && typeof p.shape === "object" &&
     ["rect", "ellipse", "line", "pencil", "text"].includes(p.shape.type);
   const shapes = data.shapes.filter(ok).slice(0, PASTE_MAX_SHAPES);
-  return shapes.length ? shapes : null;
+  return shapes.length ? { shapes, room: Number.isInteger(data.room) ? data.room : undefined } : null;
 }
 
 const isTypingIn = (t: EventTarget | null) => {
@@ -375,6 +440,16 @@ export class Game {
   private pointer: Point | null = null;
   /** The frame being presented, if any: only it shows, filling the screen. */
   private presenting: string | null = null;
+  /**
+   * Pictures by image id: loading, ready (the bitmap, and the file for SVG
+   * export) or failed. Loaded once per Game, when first drawn.
+   */
+  private images = new Map<
+    string,
+    { state: "loading" | "ready" | "error"; bitmap?: ImageBitmap; blob?: Blob; done: Promise<void> }
+  >();
+  /** Image uploads in flight (the "Adding image" notice). */
+  private uploading = 0;
   /** Someone else presenting to the room (null: nobody, or this user). */
   private roomPresenter: { connId: string; username: string; frameId: string } | null = null;
   /**
@@ -798,6 +873,8 @@ export class Game {
     document.addEventListener("copy", this.onCopy);
     document.addEventListener("cut", this.onCut);
     document.addEventListener("paste", this.onPaste);
+    this.canvas.addEventListener("dragover", this.onDragOver);
+    this.canvas.addEventListener("drop", this.onDrop);
     this.cursorPurge = window.setInterval(() => {
       const cutoff = Date.now() - CURSOR_STALE_MS;
       let removed = false;
@@ -1292,6 +1369,7 @@ export class Game {
         triangle: "Triangle",
         sticky: "Sticky note",
         frame: "Frame",
+        image: "Image",
       };
       name = (s.kind && kinds[s.kind]) || "Rectangle";
       words = s.label;
@@ -1661,7 +1739,11 @@ export class Game {
     const selected = this.selection.selectedShapes;
     if (!selected.length || !e.clipboardData) return;
     e.preventDefault();
-    e.clipboardData.setData("text/plain", JSON.stringify({ type: CLIPBOARD_TYPE, version: 1, shapes: selected }));
+    // The room goes along: pasted elsewhere, its images are copied over.
+    e.clipboardData.setData(
+      "text/plain",
+      JSON.stringify({ type: CLIPBOARD_TYPE, version: 1, room: this.roomId, shapes: selected })
+    );
   };
 
   private onCut = (e: ClipboardEvent) => {
@@ -1670,16 +1752,212 @@ export class Game {
     if (e.defaultPrevented) this.deleteSelected();
   };
 
-  /** Ctrl+V: our shapes paste as shapes; any other text becomes a text shape. */
+  /**
+   * Ctrl+V: our shapes paste as shapes, images (a screenshot, a copied
+   * picture) as images, and any other text becomes a text shape.
+   */
   private onPaste = (e: ClipboardEvent) => {
-    if (this.readOnly || isTypingIn(e.target) || this.editor) return;
-    const text = e.clipboardData?.getData("text/plain");
-    if (!text) return;
-    e.preventDefault();
-    const shapes = readClipboardShapes(text);
-    if (shapes) this.pasteShapes(shapes);
-    else if (text.trim()) this.pasteText(text.trim().slice(0, PASTE_MAX_TEXT));
+    if (this.readOnly || isTypingIn(e.target) || this.editor || !e.clipboardData) return;
+    const text = e.clipboardData.getData("text/plain");
+    const clip = text ? readClipboardShapes(text) : null;
+    if (clip) {
+      e.preventDefault();
+      void this.pasteClipboard(clip);
+      return;
+    }
+    const files = imageFiles(e.clipboardData);
+    if (files.length) {
+      e.preventDefault();
+      void this.addImages(files, this.pasteTarget());
+      return;
+    }
+    if (text?.trim()) {
+      e.preventDefault();
+      this.pasteText(text.trim().slice(0, PASTE_MAX_TEXT));
+    }
   };
+
+  /** Files dragged over the board: say a drop is welcome. */
+  private onDragOver = (e: DragEvent) => {
+    if (this.readOnly || !e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = "copy";
+  };
+
+  /** Images dropped on the board land where they're dropped. Other files are refused. */
+  private onDrop = (e: DragEvent) => {
+    if (this.readOnly || !e.dataTransfer?.types.includes("Files")) return;
+    e.preventDefault(); // or the browser opens the file, leaving the board
+    const files = imageFiles(e.dataTransfer);
+    if (files.length) void this.addImages(files, this.getMousePos(e));
+    else this.emitUploads("Only images can be dropped on the board");
+  };
+
+  /**
+   * Shapes from our clipboard. Copied in another room, their images aren't
+   * reachable here: each is fetched from there (we're a member) and stored
+   * in this room first. Images that can't be copied are left out.
+   */
+  private async pasteClipboard({ shapes, room }: { shapes: Payload[]; room?: number }) {
+    const ids = [
+      ...new Set(shapes.filter((s) => isImage(s.shape)).map((s) => (s.shape as RectShape).imageId).filter((id): id is string => !!id)),
+    ];
+    if (room === undefined || room === this.roomId || !ids.length) return this.pasteShapes(shapes);
+    const moved = new Map<string, string>();
+    let failure: string | null = null;
+    this.uploading += ids.length;
+    this.emitUploads();
+    for (const id of ids) {
+      try {
+        const blob = await fetchImage(room, id);
+        const stored = await uploadImage(this.roomId, blob);
+        moved.set(id, stored.id);
+        this.images.set(stored.id, { state: "ready", bitmap: await createImageBitmap(blob), blob, done: Promise.resolve() });
+      } catch (err) {
+        failure = err instanceof Error && err.message ? err.message : "An image couldn't be copied";
+      } finally {
+        this.uploading--;
+      }
+    }
+    this.emitUploads(failure);
+    const kept = shapes.flatMap((s) => {
+      if (!isImage(s.shape)) return [s];
+      const to = moved.get((s.shape as RectShape).imageId ?? "");
+      return to ? [{ ...s, shape: { ...s.shape, imageId: to } }] : [];
+    });
+    if (kept.length) this.pasteShapes(kept);
+  }
+
+  /**
+   * Stores image files in the room, then places them side by side, centred
+   * on `at`, at their own size (in screen pixels, at 100%), shrunk to fit
+   * the view. One undo step; they end up selected.
+   */
+  private async addImages(files: File[], at: Point) {
+    if (this.readOnly) return;
+    const picked = files.slice(0, IMAGE_PASTE_MAX);
+    let failure: string | null = files.length > picked.length ? `Only ${IMAGE_PASTE_MAX} images at a time` : null;
+    this.uploading += picked.length;
+    this.emitUploads();
+    const added: { id: string; w: number; h: number }[] = [];
+    for (const file of picked) {
+      try {
+        const { blob, bitmap } = await prepareImage(file);
+        const stored = await uploadImage(this.roomId, blob);
+        this.images.set(stored.id, { state: "ready", bitmap, blob, done: Promise.resolve() });
+        added.push({ id: stored.id, w: stored.width, h: stored.height });
+      } catch (err) {
+        failure = err instanceof Error && err.message ? err.message : "The image couldn't be added";
+      } finally {
+        this.uploading--;
+      }
+    }
+    this.emitUploads(failure);
+    if (!added.length) return;
+
+    // A screenshot from a high-density screen is twice its on-screen size.
+    const density = window.devicePixelRatio || 1;
+    const scale = this.current.scale;
+    const maxW = (this.canvas.width * IMAGE_VIEW_SHARE) / scale;
+    const maxH = (this.canvas.height * IMAGE_VIEW_SHARE) / scale;
+    const sizes = added.map(({ w, h }) => {
+      const k = Math.min(1 / density, maxW / w, maxH / h);
+      return { w: Math.max(1, w * k), h: Math.max(1, h * k) };
+    });
+    const total = sizes.reduce((sum, b) => sum + b.w, 0) + IMAGE_GAP * (sizes.length - 1);
+    let x = at.x - total / 2;
+    const top = this.nextZ();
+    const placed: Payload[] = added.map(({ id }, i) => {
+      const { w, h } = sizes[i]!;
+      const payload: Payload = {
+        function: "draw",
+        id: `${Math.random() * 11}`,
+        shape: { type: "rect", kind: "image", imageId: id, x, y: at.y - h / 2, width: w, height: h },
+        z: top + i,
+        timestamp: Date.now(),
+      };
+      x += w + IMAGE_GAP;
+      return payload;
+    });
+    this.batch(() =>
+      placed.forEach((payload) => {
+        this.tempShapes.push(payload);
+        this.sendShapeMessage(payload);
+        this.addToHistory({ type: "draw", payload });
+      })
+    );
+    this.selectPasted(placed);
+  }
+
+  /** Uploads in flight, and what went wrong with the last ones (if anything). */
+  private emitUploads(error: string | null = null) {
+    this.onRoomEvent?.({ type: "images", pending: this.uploading, error });
+  }
+
+  /** The picture for an image id: loading it the first time it's asked for. */
+  private imageEntry(id: string) {
+    let entry = this.images.get(id);
+    if (!entry) {
+      const e: { state: "loading" | "ready" | "error"; bitmap?: ImageBitmap; blob?: Blob; done: Promise<void> } = {
+        state: "loading",
+        done: Promise.resolve(),
+      };
+      e.done = fetchImage(this.roomId, id)
+        .then(async (blob) => {
+          e.bitmap = await createImageBitmap(blob);
+          e.blob = blob;
+          e.state = "ready";
+        })
+        .catch(() => {
+          e.state = "error";
+        })
+        .finally(() => this.render());
+      this.images.set(id, e);
+      entry = e;
+    }
+    return entry;
+  }
+
+  /** Waits until the pictures among `shapes` are loaded (or have failed): for exports. */
+  private async loadImages(shapes: Payload[]) {
+    await Promise.all(
+      shapes.filter((s) => isImage(s.shape) && (s.shape as RectShape).imageId).map((s) => this.imageEntry((s.shape as RectShape).imageId!).done)
+    );
+  }
+
+  /** A picture stretched to its box; until it loads (or if it can't), a quiet placeholder. */
+  private drawImageShape(payload: Payload, opts: { fill?: boolean; color?: string }) {
+    const shape = payload.shape as RectShape;
+    const { x, y, w, h } = normRect(shape);
+    const ctx = this.ctx;
+    if (opts.fill === false) {
+      // The selection halo: the outline only.
+      ctx.strokeRect(x, y, w, h);
+      return;
+    }
+    const entry = shape.imageId ? this.imageEntry(shape.imageId) : undefined;
+    if (entry?.state === "ready" && entry.bitmap) {
+      ctx.drawImage(entry.bitmap, x, y, w, h);
+      return;
+    }
+    ctx.save();
+    ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([8, 6]);
+    ctx.strokeRect(x, y, w, h);
+    ctx.setLineDash([]);
+    const size = Math.min(14, h / 4);
+    if (w > 80 && size >= 6) {
+      ctx.font = `${size}px ${this.fontFamily}`;
+      ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(entry?.state === "loading" ? "Loading image…" : "Image unavailable", x + w / 2, y + h / 2);
+    }
+    ctx.restore();
+  }
 
   /** Where pasted things go: under the pointer, or the middle of the view. */
   private pasteTarget(): Point {
@@ -2093,10 +2371,11 @@ export class Game {
       translateY = dy;
     }
 
-    // Text can only scale uniformly (it has one font size), so any selection
-    // containing text keeps its proportions; Shift does the same for corners.
+    // Text can only scale uniformly (it has one font size), and pictures
+    // shouldn't stretch, so a selection with either keeps its proportions;
+    // Shift does the same for corners.
     const hasText = this.selection.selectedShapes.some(
-      (s) => s.shape?.type === "text"
+      (s) => s.shape?.type === "text" || (!!s.shape && isImage(s.shape))
     );
     if (hasText || (e.shiftKey && handle.length === 2)) {
       let scale =
@@ -2433,6 +2712,9 @@ export class Game {
 
         const lineHandle = this.getLineResizeHandle(pos);
         if (lineHandle) {
+          // Active too: a selection made without a click (pasted,
+          // select-all) isn't yet, and resizing needs it.
+          this.selection.active = true;
           this.selection.isResizing = true;
           this.selection.resizeHandle = lineHandle;
           this.selection.startX = pos.x;
@@ -2450,6 +2732,7 @@ export class Game {
 
         const handle = this.getBoundingBoxResizeHandle(pos);
         if (handle) {
+          this.selection.active = true; // as above
           this.selection.isResizing = true;
           this.selection.resizeHandle = handle;
           this.selection.startX = pos.x;
@@ -3449,6 +3732,10 @@ export class Game {
       switch (shape.type) {
         case "rect":
         case "ellipse":
+          if (isImage(shape)) {
+            this.drawImageShape(tempShape, opts);
+            break;
+          }
           if (isSticky(shape)) {
             this.drawSticky(tempShape, opts);
             break;
@@ -3874,10 +4161,12 @@ export class Game {
     const oneGroup = !!firstGroup && sel.every((s) => s.group === firstGroup);
     const canGroup = count >= 2 && !oneGroup;
     const canUngroup = sel.some((s) => s.group);
-    const selKey = `${count}:${canGroup}:${canUngroup}`;
+    // Only pictures: colours and widths mean nothing to them.
+    const onlyImages = count > 0 && sel.every((s) => isImage(s.shape));
+    const selKey = `${count}:${canGroup}:${canUngroup}:${onlyImages}`;
     if (selKey !== this.lastSelectionKey) {
       this.lastSelectionKey = selKey;
-      this.onRoomEvent?.({ type: "selection", count, canGroup, canUngroup });
+      this.onRoomEvent?.({ type: "selection", count, canGroup, canUngroup, onlyImages });
     }
     const { width, height } = this.canvas;
 
@@ -4392,8 +4681,16 @@ export class Game {
     if (this.editor) this.commitTextEditor();
     const area = this.exportArea();
     if (!area) return null;
+    await this.loadImages(area.shapes);
     if (format === "svg") {
       const svg = new SvgContext(area.w, area.h);
+      // Pictures go inside the file, as their own bytes.
+      for (const s of area.shapes) {
+        const entry = isImage(s.shape) ? this.images.get((s.shape as RectShape).imageId ?? "") : undefined;
+        if (entry?.bitmap && entry.blob && !svg.imageSources.has(entry.bitmap)) {
+          svg.imageSources.set(entry.bitmap, await dataUrlOf(entry.blob));
+        }
+      }
       // A file opened elsewhere has no page fonts by these names: say what
       // kind of font each is, in case embedding them fails.
       const families = [this.fontFamily, this.handFamily];
@@ -4772,7 +5069,7 @@ export class Game {
     const { shape } = payload;
     const strokeWidth = 7 + pad; // hit distance from a line or outline
     // Outlines are picked near the edge; filled shapes anywhere inside.
-    const filled = this.styleOf(payload).fill !== "none";
+    const filled = this.styleOf(payload).fill !== "none" || isImage(shape);
     const edge = strokeWidth + this.styleOf(payload).strokeWidth / 2;
     // A label is part of its shape: clicking the words picks the shape.
     if (this.labelHit(shape, point)) return true;
@@ -5104,6 +5401,8 @@ export class Game {
     document.removeEventListener("copy", this.onCopy);
     document.removeEventListener("cut", this.onCut);
     document.removeEventListener("paste", this.onPaste);
+    this.canvas.removeEventListener("dragover", this.onDragOver);
+    this.canvas.removeEventListener("drop", this.onDrop);
     clearInterval(this.cursorPurge);
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
     if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);

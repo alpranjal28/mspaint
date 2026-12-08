@@ -11,8 +11,10 @@ import { authedRequest } from "../src/lib/auth";
  * own. Drawn under everything, with the name above its top-left corner.
  * "sticky": a sticky note. An opaque square in `fillColor` with dark text (the
  * label); its fill style and line colour don't apply.
+ * "image": a picture (`imageId`, stored by the HTTP API) stretched to the
+ * box. No label, no fill, no outline. Old clients draw an empty rectangle.
  */
-export type RectKind = "rounded" | "diamond" | "triangle" | "sticky" | "frame";
+export type RectKind = "rounded" | "diamond" | "triangle" | "sticky" | "frame" | "image";
 interface RectProps {
   type: "rect";
   x: number;
@@ -26,6 +28,8 @@ interface RectProps {
    * clients ignore it.
    */
   label?: string;
+  /** kind "image": the picture, by its id in the room (GET /room/:roomId/images/:id). */
+  imageId?: string;
 }
 interface EllipseProps {
   type: "ellipse";
@@ -280,4 +284,32 @@ export function markMentionsRead(roomId: number, commentIds?: string[]) {
     url: `/room/${roomId}/mentions/read`,
     data: commentIds ? { commentIds } : {},
   });
+}
+
+/** An image as stored: its id, and its size in pixels as the server read it. */
+export type StoredImage = { id: string; mime: string; width: number; height: number };
+
+/** Stores a picture in the room. Throws with the server's message (too big, not an image, viewer). */
+export async function uploadImage(roomId: number, file: Blob): Promise<StoredImage> {
+  try {
+    return await authedRequest<StoredImage>({
+      method: "POST",
+      url: `/room/${roomId}/images`,
+      data: file,
+      headers: { "Content-Type": file.type || "application/octet-stream" },
+    });
+  } catch (err) {
+    throw new Error(messageOf(err) ?? "The image couldn't be saved");
+  }
+}
+
+/** A room's picture, as a blob. Throws if it's gone or out of reach. */
+export function fetchImage(roomId: number, imageId: string): Promise<Blob> {
+  return authedRequest<Blob>({ method: "GET", url: `/room/${roomId}/images/${imageId}`, responseType: "blob" });
+}
+
+/** The API's `{ message }`, from a failed request, if it sent one. */
+function messageOf(err: unknown): string | null {
+  const data = (err as { response?: { data?: { message?: unknown } } })?.response?.data;
+  return typeof data?.message === "string" ? data.message : null;
 }
