@@ -464,6 +464,51 @@ app.get("/room/:roomId", middleware, async (req, res) => {
   }
 });
 
+// The room's live shapes, a page at a time, oldest first: what the canvas
+// loads. Erased rows stay out, and only the stored payload goes over the
+// wire, so a big room starts drawing after the first page instead of after
+// its whole history.
+const SHAPE_PAGE = 1000;
+const SHAPE_PAGE_MAX = 5000;
+app.get("/room/:roomId/shapes", middleware, async (req, res) => {
+  try {
+    const roomId = Number(req.params.roomId);
+    const after = req.query.after === undefined ? 0 : Number(req.query.after);
+    const limit = req.query.limit === undefined ? SHAPE_PAGE : Number(req.query.limit);
+    if (!Number.isInteger(roomId) || !Number.isInteger(after) || after < 0 || !Number.isInteger(limit) || limit < 1) {
+      res.status(400).json({ message: "Invalid request" });
+      return;
+    }
+    const userId = req.user.userId;
+    const hasAccess = await prismaClient.room.findFirst({
+      where: {
+        id: roomId,
+        OR: [{ adminId: userId }, { participants: { some: { userId, status: "approved" } } }],
+      },
+      select: { id: true },
+    });
+    if (!hasAccess) {
+      res.status(403).json({ message: "Access denied" });
+      return;
+    }
+    const take = Math.min(limit, SHAPE_PAGE_MAX);
+    const rows = await prismaClient.chat.findMany({
+      where: { roomId, erased: false, id: { gt: after } },
+      orderBy: { id: "asc" },
+      take,
+      select: { id: true, message: true },
+    });
+    res.json({
+      shapes: rows.map((r: { message: string }) => r.message),
+      // Where the next page starts; null when this was the last.
+      next: rows.length === take ? rows[rows.length - 1]!.id : null,
+    });
+  } catch (error) {
+    console.error("Get room shapes error:", error);
+    res.status(500).json({ message: "Failed to fetch shapes" });
+  }
+});
+
 // current user delete an owned room 
 app.delete(
   "/room/:roomId/delete",

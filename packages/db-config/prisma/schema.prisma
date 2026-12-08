@@ -74,6 +74,8 @@ model Chat {
 
   // Every move, erase and (re-sent) draw looks rows up by these.
   @@index([roomId, shapeId])
+  // Loading a room a page at a time, in row order.
+  @@index([roomId, id])
 }
 
 // ToDo: shapes schema with relations, add relations, make strict

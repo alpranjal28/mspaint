@@ -1,7 +1,8 @@
 import { Tools } from "../components/Canvas";
 import type { RoomConnection } from "./connection";
-import getExistingShapes, {
-  fetchShapes,
+import {
+  loadShapes,
+  parseStored,
   Payload,
   Shapes,
   Action,
@@ -250,6 +251,22 @@ const CURSOR_STALE_MS = 30_000; // safety net if a leave message is missed
  * the link may have dropped it, or a rate limit did.
  */
 const RESEND_AFTER_MS = 5_000;
+/**
+ * Drawing only what's on screen. A shape is skipped when its bounds, padded
+ * by this many screen px (selection halo, arrowheads, rough fills' overshoot),
+ * miss the view.
+ */
+const CULL_MARGIN_PX = 40;
+/** Zoomed out past this, pencil strokes drop points closer than a screen pixel apart. */
+const LOD_BELOW_SCALE = 0.75;
+/** Text smaller than this on screen can't be read: labels are skipped, text is drawn as a faint bar. */
+const LEGIBLE_TEXT_PX = 4;
+
+/** World-space extent: min and max corners. */
+type Extent = { minX: number; minY: number; maxX: number; maxY: number };
+/** What a cached pencil/text extent depends on: the objects, and points or text that move in place. */
+type Fingerprint = { shape: unknown; pts: unknown; n: number; a: number; b: number; c: number; d: number; e: number; f: number; text: string };
+
 /** After a rejoin, how long to wait for re-sent writes before reloading the board anyway. */
 const REJOIN_SETTLE_MS = 4_000;
 const CURSOR_COLORS = [
@@ -272,7 +289,20 @@ export class Game {
   private outboxTick?: number;
   /** Reloading the board from the server after a rejoin. */
   private resyncing = false;
+  /** The first load is still arriving: erases seen meanwhile must outlast it. */
+  private loading = true;
+  /** cleanup() ran: stop loading pages for a canvas nobody sees. */
+  private disposed = false;
+  private erasedWhileLoading = new Set<string>();
   private lastSyncKey = "";
+  /**
+   * Bounds of pencil strokes and text, the costly ones to measure (every
+   * point; text layout). Keyed by a fingerprint of the shape, so an edit in
+   * place (a drag, a resize) is noticed.
+   */
+  private boundsCache = new WeakMap<Payload, { key: Fingerprint; box: Extent | null }>();
+  /** Screen-pixel size in world units while rendering the view; 0 draws every point (export). */
+  private lodStep = 0;
   private tempShapes: Payload[] = [];
   private roomId: number;
   selectedTool: Tools;
@@ -384,9 +414,36 @@ export class Game {
   }
 
   // --- Initialization ---
+  /**
+   * Loads the board a page at a time, drawing as pages arrive. Live changes
+   * keep coming in meanwhile, so pages are merged in, never swapped in: a
+   * shape someone drew (or moved, or erased) during the load stays as they
+   * left it.
+   */
   private async init() {
-    const shapes = await getExistingShapes(this.roomId);
-    this.tempShapes = this.processShapes(shapes);
+    try {
+      await loadShapes(this.roomId, (page) => this.mergeLoaded(page), () => this.disposed);
+    } catch (error) {
+      console.log("Error loading shapes:", error);
+    }
+    this.loading = false;
+    this.erasedWhileLoading.clear();
+  }
+
+  private mergeLoaded(page: Payload[]) {
+    if (this.disposed) return; // a page that was already on its way
+    const have = new Set(this.tempShapes.map((s) => s.id));
+    for (const s of this.processShapes(page)) {
+      if (have.has(s.id) || this.erasedWhileLoading.has(s.id)) continue;
+      // A live move that arrived before this shape did.
+      const moved = this.pendingMoves.get(s.id);
+      if (moved?.shape) {
+        Object.assign(s, moved);
+        this.pendingMoves.delete(s.id);
+      }
+      this.tempShapes.push(s);
+      have.add(s.id);
+    }
     this.render();
   }
 
@@ -561,7 +618,7 @@ export class Game {
         this.confirm(data.message);
         try {
           const message = JSON.parse(data.message);
-          this.handleSocketMessage(message);
+          this.handleSocketMessage(message, typeof data.stored === "string" ? data.stored : undefined);
         } catch (error) {
           console.error("Error parsing socket message:", error);
         }
@@ -570,12 +627,14 @@ export class Game {
   }
 
   // realtime handler
-  private handleSocketMessage(message: any) {
+  /** `stored`: for un-erase, the shape as the server has it (newer servers send it). */
+  private handleSocketMessage(message: any, stored?: string) {
     switch (message.function) {
       case "erase":
         this.tempShapes = this.tempShapes.filter(
           (shape) => shape.id !== message.id
         );
+        if (this.loading) this.erasedWhileLoading.add(message.id);
         break;
       case "draw":
         if (!this.tempShapes.some((shape) => shape.id === message.id)) {
@@ -600,19 +659,22 @@ export class Game {
           if (message.z !== undefined) existing.z = message.z;
         }
         break;
-      case "un-erase":
-        // Fetch the shape from the backend and add it to tempShapes if not present
-        // (since the shape data is not in the un-erase message)
-        getExistingShapes(this.roomId).then((shapes) => {
-          const fetched = shapes.find((s) => s.id === message.id);
+      case "un-erase": {
+        // The un-erase message has no shape; the server sends the stored one
+        // alongside. (Without it, reload the board for it: old servers.)
+        this.erasedWhileLoading.delete(message.id);
+        const restore = (fetched: Payload | undefined) => {
           const found = this.pendingMoves.get(message.id) ?? fetched;
           this.pendingMoves.delete(message.id);
           if (fetched && found && !this.tempShapes.some((s) => s.id === found.id)) {
             this.tempShapes.push(found);
             this.render();
           }
-        });
+        };
+        if (stored !== undefined) restore(parseStored([stored])[0]);
+        else loadShapes(this.roomId).then((all) => restore(all.find((s) => s.id === message.id)), () => {});
         break;
+      }
     }
     this.render();
   }
@@ -2070,7 +2132,7 @@ export class Game {
       await new Promise((r) => setTimeout(r, 100));
     }
     try {
-      this.reconcile(this.processShapes(await fetchShapes(this.roomId)));
+      this.reconcile(this.processShapes(await loadShapes(this.roomId)));
     } catch {
       // Couldn't load: keep what's on screen; the next rejoin tries again.
     }
@@ -2550,6 +2612,17 @@ export class Game {
           }
           break;
         case "text": {
+          if (this.lodStep && shape.fontSize * this.current.scale < LEGIBLE_TEXT_PX) {
+            // Unreadably small: a faint bar where the text is, from cached bounds.
+            const b = this.cullBox(tempShape);
+            if (b) {
+              this.ctx.save();
+              this.ctx.globalAlpha *= 0.35;
+              this.ctx.fillRect(b.minX, b.minY, b.maxX - b.minX, b.maxY - b.minY);
+              this.ctx.restore();
+            }
+            break;
+          }
           const t = this.textLayout(shape);
           this.ctx.font = this.textFont(t.fontSize);
           this.ctx.textBaseline = "alphabetic";
@@ -2570,6 +2643,19 @@ export class Game {
    */
   private traceFreehand(pts: Point[]) {
     const ctx = this.ctx;
+    // Zoomed out, points closer than a pixel can't be told apart: skip them
+    // (ends kept, so loops still close and nothing moves).
+    if (this.lodStep && pts.length > 8) {
+      const step = this.lodStep;
+      const kept: Point[] = [pts[0]!];
+      for (let i = 1; i < pts.length - 1; i++) {
+        const p = pts[i]!;
+        const k = kept[kept.length - 1]!;
+        if (Math.abs(p.x - k.x) >= step || Math.abs(p.y - k.y) >= step) kept.push(p);
+      }
+      kept.push(pts[pts.length - 1]!);
+      pts = kept;
+    }
     ctx.beginPath();
     const first = pts[0]!;
     ctx.moveTo(first.x, first.y);
@@ -2631,7 +2717,10 @@ export class Game {
     const base = colorOverride ?? fillColor;
     ctx.save();
     this.traceShape(payload.shape);
-    if (fill === "solid") {
+    // Zoomed out until pattern lines are under ~3px apart, they blur into a
+    // tint anyway: draw the tint, and skip generating the pattern.
+    const blurred = this.lodStep > 0 && Math.max(7, strokeWidth * 3.5) * this.current.scale < 3;
+    if (fill === "solid" || blurred) {
       ctx.fillStyle = solidFillColor(base);
       ctx.fill();
     } else if (fill === "rough" || fill === "scribble") {
@@ -2936,9 +3025,21 @@ export class Game {
         : this.selection.selectedShapes.map((shape) => shape.id)
     );
 
+    // The visible world, padded: shapes entirely outside it aren't drawn.
+    const sc = this.current.scale;
+    const margin = CULL_MARGIN_PX / sc;
+    const view: Extent = {
+      minX: -this.current.x / sc - margin,
+      minY: -this.current.y / sc - margin,
+      maxX: (width - this.current.x) / sc + margin,
+      maxY: (height - this.current.y) / sc + margin,
+    };
+    this.lodStep = sc < LOD_BELOW_SCALE ? 1 / sc : 0;
+
     this.tempShapes.forEach((tempShape) => {
       // The textarea shows this text while it's being edited.
       if (tempShape.id === this.editor?.shapeId) return;
+      if (!this.onScreen(tempShape, view)) return;
       const style = this.styleOf(tempShape);
       const isMarkedForErasure = this.eraserState.shapesToErase.has(
         tempShape.id
@@ -3174,6 +3275,8 @@ export class Game {
    * words stay readable on hatching.
    */
   private drawLabel(shape: Shapes, onFill: boolean) {
+    // Too small to read when zoomed out: skip it, and the costly text layout.
+    if (this.lodStep && LABEL_SIZE * this.current.scale < LEGIBLE_TEXT_PX) return;
     const l = this.labelLayout(shape);
     if (!l) return;
     const ctx = this.ctx;
@@ -3958,6 +4061,7 @@ export class Game {
     }
   }
   cleanup() {
+    this.disposed = true;
     cancelAnimationFrame(this.frame);
     clearInterval(this.outboxTick);
     this.conn.onMessage = undefined;
@@ -4046,6 +4150,39 @@ export class Game {
       maxY = Math.max(maxY, b.maxY + half);
     }
     return Number.isFinite(minX) ? { minX, minY, maxX, maxY } : null;
+  }
+
+  /** A shape's bounds for culling, cached for the costly kinds. */
+  private cullBox(p: Payload): Extent | null {
+    const s = p.shape;
+    if (!s) return null;
+    if (s.type !== "pencil" && s.type !== "text") return this.getShapeBoundingBox(p);
+    // Checked field by field, nothing allocated: this runs per shape per frame.
+    let pts: Point[] | null = null, n = 0, a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, text = "";
+    if (s.type === "text") {
+      a = s.x; b = s.y; c = s.fontSize; text = s.text;
+    } else {
+      pts = s.points;
+      n = pts.length;
+      if (!n) return null;
+      const p0 = pts[0]!, pm = pts[n >> 1]!, pz = pts[n - 1]!;
+      a = p0.x; b = p0.y; c = pm.x; d = pm.y; e = pz.x; f = pz.y;
+    }
+    const hit = this.boundsCache.get(p);
+    const k = hit?.key;
+    if (k && k.shape === s && k.pts === pts && k.n === n && k.a === a && k.b === b && k.c === c && k.d === d && k.e === e && k.f === f && k.text === text)
+      return hit!.box;
+    const box = this.getShapeBoundingBox(p);
+    this.boundsCache.set(p, { key: { shape: s, pts, n, a, b, c, d, e, f, text }, box });
+    return box;
+  }
+
+  /** Whether any of the shape could show in `view` (world units). Unknown bounds: yes. */
+  private onScreen(p: Payload, view: Extent): boolean {
+    const b = this.cullBox(p);
+    if (!b) return true;
+    const pad = this.drawnWidth(p);
+    return b.maxX + pad >= view.minX && b.minX - pad <= view.maxX && b.maxY + pad >= view.minY && b.minY - pad <= view.maxY;
   }
 
   public recenterCanvas() {

@@ -791,7 +791,9 @@ export default function Canvas({
       setGame(g);
       return () => g.cleanup();
     }
-  }, [canvasRef.current, roomId, conn]);
+    // Not canvasRef.current: it's null on the first render and set by the
+    // time effects run, so listing it rebuilt the Game (and reloaded the board) once more.
+  }, [roomId, conn]);
 
   // Closing the tab with changes not yet saved: the browser asks first.
   useEffect(() => {

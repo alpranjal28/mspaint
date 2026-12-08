@@ -606,46 +606,30 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
           where: { shapeId: shapeId, roomId: roomId },
           data: { erased: false },
         });
-        // Broadcast un-erase to all participants in the room
+        // The restored shape rides along, so clients needn't reload the
+        // board to get it back.
+        const row = await prismaClient.chat.findFirst({
+          where: { roomId, shapeId: String(shapeId) },
+          orderBy: { id: "desc" },
+          select: { message: true },
+        });
+        // The sender's own text goes back as-is: it's how the sender knows
+        // the write was stored (see the client's outbox).
+        const out = JSON.stringify({
+          type: "broadcasted",
+          message: messageContent,
+          stored: row?.message,
+          roomId,
+          userId,
+        });
         roomMap.get(roomId)?.forEach((client) => {
-          if (client.readyState === WebSocket.OPEN) {
-            client.send(
-              JSON.stringify({
-                type: "broadcasted",
-                message: JSON.stringify({
-                  function: "un-erase",
-                  id: shapeId,
-                  timestamp: Date.now(),
-                }),
-                roomId,
-                userId,
-              })
-            );
-          }
+          if (client.readyState === WebSocket.OPEN) client.send(out);
         });
         return;
       }
-      // --- Regular chat message (no shapeId/action) ---
-      await prismaClient.chat.create({
-        data: {
-          roomId: roomId,
-          userId: userId,
-          message: messageContent,
-        },
-      });
-      // Broadcast chat to all room members
-      roomMap.get(roomId)?.forEach((client) => {
-        if (client.readyState === WebSocket.OPEN) {
-          client.send(
-            JSON.stringify({
-              type: "broadcasted",
-              message: messageContent,
-              roomId,
-              userId,
-            })
-          );
-        }
-      });
+      // Anything else (no shape id, unknown action) is dropped: storing it
+      // would only bloat the room, and every load would carry it.
+      return;
     }
   };
 

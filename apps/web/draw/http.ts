@@ -162,49 +162,53 @@ export type Action =
   | UpdateAction
   | OrderAction;
 
-/** The room's shapes. Never fails: an error gives an empty list. */
-export default async function getExistingShapes(roomId: number): Promise<Payload[]> {
-  try {
-    return await fetchShapes(roomId);
-  } catch (error: any) {
-    console.log("Error fetching shapes:", error);
-    return [];
-  }
-}
-
-/** The room's shapes, or a thrown error: for resyncs, where "empty" and "failed" differ. */
-export async function fetchShapes(roomId: number): Promise<Payload[]> {
-  // 401s are refreshed/redirected inside authedRequest.
-  const data = await authedRequest<{ messages: any[] }>({
-    method: "GET",
-    url: `/room/${roomId}`,
-  });
-
-  const erasedDataFilter = data.messages.filter(
-    (message: any) => message.erased !== true
-  );
-  const newdata = erasedDataFilter.map((message: any) =>
-    JSON.parse(message.message)
-  );
-
-  // const data = res.data.messages.map((message: any) => JSON.parse(message.message));
-  // console.log("raw data from server/db", data);
-
-  const validPayloads = newdata.filter((item: any) => {
-    return (
-      // validation
+/** Stored payloads that parse and look like shapes; anything else is dropped. */
+export function parseStored(messages: string[]): Payload[] {
+  const out: Payload[] = [];
+  for (const m of messages) {
+    let item: any;
+    try {
+      item = JSON.parse(m);
+    } catch {
+      continue;
+    }
+    if (
       item &&
       typeof item === "object" &&
-      item.function &&
-      (item.function === "draw" ||
-        item.function === "erase" ||
-        item.function === "move") &&
       item.id &&
-      (item.function === "erase" ||
-        (item.function === "move" && item.shape) ||
-        (item.shape && item.shape.type))
-    );
-  });
+      (item.function === "draw" || item.function === "move") &&
+      item.shape &&
+      item.shape.type
+    )
+      out.push(item as Payload);
+  }
+  return out;
+}
 
-  return validPayloads as Payload[];
+/**
+ * Loads the room's live shapes a page at a time (`GET /room/:id/shapes`),
+ * handing each page to `onPage` as it arrives so a big room starts drawing
+ * at once. Resolves with them all; throws if a page fails.
+ */
+export async function loadShapes(
+  roomId: number,
+  onPage?: (page: Payload[]) => void,
+  /** Checked between pages: true stops the load (the canvas went away). */
+  cancelled?: () => boolean
+): Promise<Payload[]> {
+  const all: Payload[] = [];
+  let after = 0;
+  for (;;) {
+    if (cancelled?.()) return all;
+    // 401s are refreshed/redirected inside authedRequest.
+    const data = await authedRequest<{ shapes: string[]; next: number | null }>({
+      method: "GET",
+      url: `/room/${roomId}/shapes?after=${after}`,
+    });
+    const page = parseStored(data.shapes);
+    all.push(...page);
+    onPage?.(page);
+    if (data.next === null) return all;
+    after = data.next;
+  }
 }

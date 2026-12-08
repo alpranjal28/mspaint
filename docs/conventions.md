@@ -116,6 +116,15 @@ read `localStorage` or call the API with raw axios outside of it.
     their local state). Load with `fetchShapes()`, which throws, not
     `getExistingShapes()`, which returns `[]` on error and would wipe the
     board.
+- **Big rooms.** The board loads with `loadShapes()`, a page at a time, and
+  each page is merged in as it arrives (never swapped in: live changes made
+  during the load win, and erases seen meanwhile stay erased). Rendering
+  skips shapes outside the view (`onScreen()`, with bounds of pencil strokes
+  and text cached per shape). Zoomed out, pencil strokes drop sub-pixel
+  points, unreadable labels are skipped, tiny text is a faint bar, and
+  pattern fills too fine to see become a tint. Export draws everything in
+  full. Measured on 5,000 shapes: about 17ms a frame zoomed in, 65ms with
+  all of it in view.
 - A network error never signs anyone out: `refreshAccessToken()` throws when
   the server can't be reached and returns false only when it says no.
 
@@ -241,7 +250,8 @@ send cursors, the laser and their viewport.
 | `POST /room` | user | Create a room (you become its owner) |
 | `POST /room/join` | user | Request to join by share code or view code: creates a **pending** request with the code's `role` (also returned). Asking again with the other code while pending switches the role. If you were denied less than 10 minutes ago, returns `429`. |
 | `GET /rooms` | user | Owned and joined rooms, with `status`, `role`, `pendingCount`, `memberCount`. Owners also get `shareCode` and `viewCode` (older rooms get a `viewCode` here on first read). |
-| `GET /room/:roomId` | member | Room details |
+| `GET /room/:roomId` | member | Every stored row, erased ones included (tests and tools; the canvas doesn't use it) |
+| `GET /room/:roomId/shapes?after=&limit=` | member | The live shapes, oldest first, a page at a time: `{ shapes: string[], next }`. Pass `next` as `after` for the following page; `null` means that was the last. `limit` defaults to 1000, at most 5000. |
 | `DELETE /room/:roomId/delete` | owner | Delete the room |
 | `POST /room/:roomId/leave` | member | Leave the room |
 | `GET /room/:roomId/members` | owner | Pending and approved members, with `role` |
@@ -317,7 +327,7 @@ minutes."
 | `role` | The owner changed your `role` in `roomId`. Switch the canvas to or from read-only. |
 | `subscribe-pending` | Waiting for the owner. Show the waiting screen and stay connected. |
 | `subscribe-error` | Not allowed, or declined (`message` says which) |
-| `broadcasted` | A shape change, to everyone in the room **including the sender**, after it's stored. The sender's copy is its confirmation. A `draw` whose id is already stored (and not erased) is a re-send: it's confirmed to the sender only and not stored again. |
+| `broadcasted` | A shape change, to everyone in the room **including the sender**, after it's stored. `message` is exactly the text the sender sent: that's its confirmation, so never rebuild it. A `draw` whose id is already stored (and not erased) is a re-send: it's confirmed to the sender only and not stored again. An `un-erase` also carries `stored`, the restored shape. Writes with no shape id or an unknown `function` are dropped, not stored. |
 | `pong` | Reply to `ping` |
 | `cursor` / `cursor-leave` | Someone else's cursor (`connId`, `username`) |
 | `presence` | Everyone else in the room: `users: {connId, userId, username, viewport}[]` |

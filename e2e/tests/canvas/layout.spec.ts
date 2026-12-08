@@ -18,7 +18,7 @@ test("the top bar's back button, tools and people never overlap", async ({ page 
     const r = await page.evaluate(() => {
       const shown = (el: Element | null | undefined) =>
         el && (el as HTMLElement).offsetParent !== null ? el.getBoundingClientRect() : null;
-      const bar = [...document.querySelectorAll("button[aria-label='Hand']")]
+      const bar = Array.from(document.querySelectorAll("button[aria-label='Hand']"))
         .map((b) => b.closest("div.overflow-x-auto") as HTMLElement | null)
         .find((d) => shown(d))!;
       const tools = bar.getBoundingClientRect();
