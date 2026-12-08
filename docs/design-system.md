@@ -135,6 +135,10 @@ Content width is `max-w-6xl` with `px-6`, and forms are `max-w-md`.
   in `packages/common`, so the form never accepts what the API rejects.
 - Each field is a `.field-label`, then a `.field`, then the error in
   `mt-1.5 text-sm font-medium text-vermilion-dark`.
+- Password fields have an eye button inside the field, on the right
+  (`pr-12` on the `.field`): Eye shows the password, EyeOff hides it again.
+  It's `type="button"` with `aria-label` "Show password" / "Hide password"
+  and `aria-pressed`, in `text-ink-soft`, `text-ink` on hover.
 - Show server errors in a `role="alert"` box:
   `rounded-xl border-2 border-vermilion bg-vermilion-light px-4 py-3 text-sm font-medium text-vermilion-dark`.
 - The submit button shows `<Spinner />` plus a present-tense label

@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { Eye, EyeOff } from "lucide-react";
 import { useForm, SubmitHandler } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { z } from "zod";
@@ -51,6 +52,7 @@ export function AuthPage({ isSignIn }: { isSignIn: boolean }) {
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [next, setNext] = useState<string | null>(null);
+  const [showPassword, setShowPassword] = useState(false);
 
   useEffect(() => {
     setNext(new URLSearchParams(window.location.search).get("next"));
@@ -191,14 +193,27 @@ export function AuthPage({ isSignIn }: { isSignIn: boolean }) {
               </Field>
 
               <Field label="Password" error={errors.password?.message}>
-                <input
-                  {...register("password")}
-                  id="password"
-                  type="password"
-                  autoComplete={isSignIn ? "current-password" : "new-password"}
-                  className={`field ${errors.password ? "field-error" : ""}`}
-                  placeholder={isSignIn ? "••••••••" : "At least 6 characters"}
-                />
+                <div className="relative">
+                  <input
+                    {...register("password")}
+                    id="password"
+                    type={showPassword ? "text" : "password"}
+                    autoComplete={isSignIn ? "current-password" : "new-password"}
+                    className={`field pr-12 ${errors.password ? "field-error" : ""}`}
+                    placeholder={isSignIn ? "••••••••" : "At least 6 characters"}
+                  />
+                  {/* Show what was typed, to check it; the browser can still save it. */}
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((s) => !s)}
+                    aria-label={showPassword ? "Hide password" : "Show password"}
+                    aria-pressed={showPassword}
+                    title={showPassword ? "Hide password" : "Show password"}
+                    className="absolute inset-y-0 right-0 flex w-12 items-center justify-center rounded-r-xl text-ink-soft transition-colors hover:text-ink focus-visible:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ink"
+                  >
+                    {showPassword ? <EyeOff className="h-5 w-5" /> : <Eye className="h-5 w-5" />}
+                  </button>
+                </div>
               </Field>
 
               <button
