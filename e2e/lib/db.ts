@@ -31,6 +31,14 @@ export function storedShapes(roomId: number): Stored[] {
   return out ? out.split("\n").map((line) => JSON.parse(line)) : [];
 }
 
+/** A room's stored comments, oldest first. */
+export function storedComments(roomId: number): { id: string; shapeId: string; parentId: string | null; body: string; resolved: boolean; userId: string }[] {
+  const out = sql(
+    `select json_build_object('id',id,'shapeId',"shapeId",'parentId',"parentId",'body',body,'resolved',resolved,'userId',"userId") from "Comment" where "roomId"=${roomId} order by "createdAt", id`
+  );
+  return out ? out.split("\n").map((line) => JSON.parse(line)) : [];
+}
+
 /** Every row for a room, erased or not. */
 export function rowCount(roomId: number): number {
   return Number(sql(`select count(*) from "Chat" where "roomId"=${roomId}`));
@@ -52,6 +60,7 @@ export function insertStoredShape(roomId: number, payload: Stored) {
 export function deleteTestAccounts(): number {
   const users = `select id from "User" where email like ${lit("%@" + TEST_EMAIL_DOMAIN)}`;
   const rooms = `select id from "Room" where "adminId" in (${users})`;
+  sql(`delete from "Comment" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "Chat" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "RoomParticipant" where "roomId" in (${rooms}) or "userId" in (${users})`);
   sql(`delete from "Room" where id in (${rooms})`);

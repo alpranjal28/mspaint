@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import Link from "next/link";
 import {
   ArrowLeft,
@@ -30,9 +31,11 @@ import {
   Undo2,
   Check,
   StickyNote,
+  MessageCircle,
   Frame,
   Presentation,
   ChevronLeft,
+  ChevronDown,
   ChevronRight,
   X,
   Group,
@@ -41,6 +44,8 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { Game, STICKY_DEFAULT_COLOR } from "../draw/Game";
+import { fetchComments, type RoomComment } from "../draw/http";
+import { CommentsPanel } from "./CommentsPanel";
 import type { LinkState, RoomConnection } from "../draw/connection";
 import { Spinner } from "./ui/PageLoader";
 import type { FillStyle } from "../draw/http";
@@ -63,6 +68,7 @@ export enum Tools {
   Laser = "laser",
   Sticky = "sticky",
   Frame = "frame",
+  Comment = "comment",
 }
 
 type ToolDef = { tool: Tools; label: string; icon: LucideIcon; shortcut: string };
@@ -79,6 +85,7 @@ const DRAW_TOOLS: ToolDef[] = [
   { tool: Tools.Pencil, label: "Pencil", icon: Pencil, shortcut: "P" },
   { tool: Tools.Highlighter, label: "Highlighter", icon: Highlighter, shortcut: "M" },
   { tool: Tools.Laser, label: "Laser", icon: WandSparkles, shortcut: "K" },
+  { tool: Tools.Comment, label: "Comment", icon: MessageCircle, shortcut: "C" },
 ];
 const SHAPE_TOOLS: ToolDef[] = [
   { tool: Tools.Rect, label: "Rectangle", icon: Square, shortcut: "R" },
@@ -89,6 +96,30 @@ const SHAPE_TOOLS: ToolDef[] = [
   { tool: Tools.Frame, label: "Frame", icon: Frame, shortcut: "F" },
 ];
 const SHAPE_TOOL_SET = new Set(SHAPE_TOOLS.map((d) => d.tool));
+
+/**
+ * Tools of one family share a slot in the bar: it shows the last one used,
+ * and a menu holds the rest. Shortcuts still pick any of them directly.
+ */
+type ToolGroupDef = { id: string; label: string; tools: ToolDef[] };
+type ToolItem = ToolDef | ToolGroupDef;
+const isGroup = (i: ToolItem): i is ToolGroupDef => "tools" in i;
+const pick = (defs: ToolDef[], ...tools: Tools[]) => tools.map((t) => defs.find((d) => d.tool === t)!);
+const DRAW_ITEMS: ToolItem[] = [
+  ...pick(DRAW_TOOLS, Tools.Text, Tools.Sticky),
+  { id: "lines", label: "Lines", tools: pick(DRAW_TOOLS, Tools.Line, Tools.Arrow) },
+  { id: "pens", label: "Pens", tools: pick(DRAW_TOOLS, Tools.Pencil, Tools.Highlighter) },
+  ...pick(DRAW_TOOLS, Tools.Laser, Tools.Comment),
+];
+// The two shapes used most have their own buttons; the third slot holds the rest.
+const SHAPE_ITEMS: ToolItem[] = [
+  ...pick(SHAPE_TOOLS, Tools.Rect, Tools.Ellipse),
+  { id: "shapes", label: "Shapes", tools: pick(SHAPE_TOOLS, Tools.RoundRect, Tools.Diamond, Tools.Triangle) },
+  ...pick(SHAPE_TOOLS, Tools.Frame),
+];
+const GROUP_OF = new Map(
+  [...DRAW_ITEMS, ...SHAPE_ITEMS].filter(isGroup).flatMap((g) => g.tools.map((d) => [d.tool, g.id] as const))
+);
 const ERASE_TOOLS: ToolDef[] = [
   { tool: Tools.Eraser, label: "Eraser", icon: Eraser, shortcut: "E" },
 ];
@@ -196,8 +227,143 @@ function ToolButton({
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />
       {/* Only where the labelled bar fits between Rooms and the people list. */}
-      {showLabel && <span className="hidden min-[1900px]:inline">{def.label}</span>}
+      {showLabel && <span className="hidden min-[1640px]:inline">{def.label}</span>}
     </button>
+  );
+}
+
+/**
+ * A family of tools in one slot: the button picks the tool it shows (the last
+ * one used), the chevron opens the menu with the rest. Clicking the button
+ * again while its tool is active opens the menu too (handy on touch).
+ */
+function ToolGroup({
+  group,
+  shown,
+  selected,
+  onSelect,
+  showLabel = false,
+}: {
+  group: ToolGroupDef;
+  shown: Tools;
+  selected: Tools;
+  onSelect: (t: Tools) => void;
+  showLabel?: boolean;
+}) {
+  const [menu, setMenu] = useState<{ left: number; top: number } | null>(null);
+  const anchor = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const def = group.tools.find((d) => d.tool === shown) ?? group.tools[0]!;
+  const active = group.tools.some((d) => d.tool === selected);
+  const Icon = def.icon;
+
+  const openMenu = () => {
+    const r = anchor.current?.getBoundingClientRect();
+    if (r) setMenu({ left: Math.min(r.left, window.innerWidth - 200), top: r.bottom + 8 });
+  };
+  const close = (refocus = false) => {
+    setMenu(null);
+    if (refocus) anchor.current?.querySelector("button")?.focus();
+  };
+  useEffect(() => {
+    if (!menu) return;
+    // Start on the chosen tool, so arrows move from there.
+    (list.current?.querySelector("[aria-checked='true']") as HTMLElement | null)?.focus();
+    const outside = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!list.current?.contains(t) && !anchor.current?.contains(t)) close();
+    };
+    const away = () => close();
+    window.addEventListener("pointerdown", outside, true);
+    window.addEventListener("resize", away);
+    return () => {
+      window.removeEventListener("pointerdown", outside, true);
+      window.removeEventListener("resize", away);
+    };
+  }, [menu]);
+
+  const onMenuKey = (e: React.KeyboardEvent) => {
+    const items = [...(list.current?.querySelectorAll<HTMLElement>("[role='menuitemradio']") ?? [])];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(i + (e.key === "ArrowDown" ? 1 : -1) + items.length) % items.length]?.focus();
+    } else if (e.key === "Escape" || e.key === "Tab") {
+      e.preventDefault();
+      e.stopPropagation();
+      close(true);
+    }
+  };
+
+  return (
+    <div
+      ref={anchor}
+      className={`flex h-9 shrink-0 items-center rounded-lg transition-colors ${
+        active ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
+      }`}
+    >
+      <button
+        type="button"
+        onClick={() => (active && selected === def.tool && !menu ? openMenu() : onSelect(def.tool))}
+        title={`${def.label} (${def.shortcut})`}
+        aria-label={def.label}
+        aria-keyshortcuts={def.shortcut}
+        aria-pressed={active}
+        className="flex h-9 items-center gap-1.5 pl-2 pr-0.5 text-sm font-medium"
+      >
+        <Icon className="h-4 w-4" strokeWidth={2.25} />
+        {showLabel && <span className="hidden min-[1640px]:inline">{def.label}</span>}
+      </button>
+      <button
+        type="button"
+        onClick={() => (menu ? close() : openMenu())}
+        aria-label={`More ${group.label.toLowerCase()}`}
+        title={`More ${group.label.toLowerCase()}`}
+        aria-haspopup="menu"
+        aria-expanded={!!menu}
+        className={`flex h-9 w-4 items-center justify-center rounded-r-lg ${active ? "text-ink/70" : "text-white/40"}`}
+      >
+        <ChevronDown className="h-3 w-3" strokeWidth={2.5} />
+      </button>
+      {/* In a portal: the bar scrolls sideways (overflow) and would clip it. */}
+      {menu &&
+        createPortal(
+          <div
+            ref={list}
+            role="menu"
+            aria-label={group.label}
+            onKeyDown={onMenuKey}
+            style={{ left: menu.left, top: menu.top }}
+            className={`${PANEL} animate-rise fixed z-50 min-w-48 flex-col items-stretch`}
+          >
+            {group.tools.map((d) => {
+              const ItemIcon = d.icon;
+              const on = d.tool === selected;
+              return (
+                <button
+                  key={d.tool}
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={on}
+                  aria-keyshortcuts={d.shortcut}
+                  onClick={() => {
+                    onSelect(d.tool);
+                    close(true);
+                  }}
+                  className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-sm font-medium transition-colors focus:outline-none ${
+                    on ? "bg-sun text-ink" : "text-white/80 hover:bg-white/10 hover:text-white focus:bg-white/10"
+                  }`}
+                >
+                  <ItemIcon className="h-4 w-4" strokeWidth={2.25} />
+                  <span className="flex-1">{d.label}</span>
+                  <kbd className={`font-mono text-xs ${on ? "text-ink/60" : "text-white/40"}`}>{d.shortcut}</kbd>
+                </button>
+              );
+            })}
+          </div>,
+          document.body
+        )}
+    </div>
   );
 }
 
@@ -668,7 +834,8 @@ function ConnectionBanner({ conn, link, sync }: { conn: RoomConnection; link: Li
 }
 
 // What a view-only member gets: look around, and point.
-const VIEW_TOOLS = new Set<Tools>([Tools.Hand, Tools.Laser]);
+// Commenting doesn't change the drawing: viewers may.
+const VIEW_TOOLS = new Set<Tools>([Tools.Hand, Tools.Laser, Tools.Comment]);
 
 export default function Canvas({
   roomId,
@@ -688,6 +855,21 @@ export default function Canvas({
   readOnlyRef.current = readOnly;
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [selectedTool, setSelectedTool] = useState<Tools>(Tools.Hand);
+  // Which tool each grouped slot shows: the last one used, remembered per browser.
+  const [groupPicks, setGroupPicks] = useState<Record<string, Tools>>(() => {
+    try {
+      return JSON.parse((typeof window !== "undefined" && localStorage.getItem("mspaint:tool-picks")) || "{}");
+    } catch {
+      return {};
+    }
+  });
+  useEffect(() => {
+    const group = GROUP_OF.get(selectedTool);
+    if (!group || groupPicks[group] === selectedTool) return;
+    const next = { ...groupPicks, [group]: selectedTool };
+    setGroupPicks(next);
+    localStorage.setItem("mspaint:tool-picks", JSON.stringify(next));
+  }, [selectedTool, groupPicks]);
   const [game, setGame] = useState<Game>();
   const [zoomPercent, setZoomPercent] = useState(100);
   const [presence, setPresence] = useState<PresenceUser[]>([]);
@@ -717,6 +899,21 @@ export default function Canvas({
   // Frames in the room (for Present), and the one on show while presenting.
   const [frameCount, setFrameCount] = useState(0);
   const [presenting, setPresenting] = useState<PresentState | null>(null);
+
+  // --- Comments ---
+  const [comments, setComments] = useState<RoomComment[]>([]);
+  const [commentsLoaded, setCommentsLoaded] = useState(false);
+  const [me, setMe] = useState<{ id: string; owner: boolean } | null>(null);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [commentDraft, setCommentDraft] = useState<string | null>(null);
+  const [commentFocus, setCommentFocus] = useState<string | null>(null);
+  const [commentHint, setCommentHint] = useState<string | null>(null);
+  const [showResolved, setShowResolved] = useState(false);
+  const [missingShapes, setMissingShapes] = useState<Set<string>>(new Set());
+  // Writes waiting for the server's word, by comment id.
+  const commentWaits = useRef(
+    new Map<string, { done: () => void; fail: (message: string) => void; timer: number }>()
+  );
   const presentingRef = useRef(false);
   presentingRef.current = !!presenting;
   // Remembered per browser: it's a working preference, not part of the room.
@@ -819,6 +1016,75 @@ export default function Canvas({
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  /** The server answered a comment write: echoed it (ok) or refused it. */
+  function settleComment(id: string, error?: string) {
+    const wait = commentWaits.current.get(id);
+    if (!wait) return;
+    commentWaits.current.delete(id);
+    clearTimeout(wait.timer);
+    if (error) wait.fail(error);
+    else wait.done();
+  }
+
+  /** Sends a comment write and waits for the room to hear it. */
+  const commentWrite = (id: string, message: object) =>
+    new Promise<void>((done, reject) => {
+      const fail = (m: string) => reject(new Error(m));
+      if (!conn.send({ type: "comment", roomId, id, ...message })) {
+        return fail("You're offline. Try again once you're back.");
+      }
+      const timer = window.setTimeout(() => {
+        commentWaits.current.delete(id);
+        fail("No answer from the server. Try again.");
+      }, 8_000);
+      commentWaits.current.set(id, { done, fail, timer });
+    });
+
+  const postComment = async (body: string, to: { shapeId: string } | { parentId: string }) => {
+    const id = crypto.randomUUID();
+    await commentWrite(id, { op: "add", body, ...to });
+    if ("shapeId" in to) setCommentDraft(null);
+  };
+
+  // Load on open, and again after each reconnect (changes made meanwhile).
+  const linkOpen = link === "open";
+  useEffect(() => {
+    if (!linkOpen) return;
+    let cancelled = false;
+    fetchComments(roomId).then(
+      (data) => {
+        if (cancelled) return;
+        setComments(data.comments);
+        setMe(data.me);
+        setCommentsLoaded(true);
+      },
+      () => !cancelled && setCommentsLoaded(true)
+    );
+    return () => {
+      cancelled = true;
+    };
+  }, [roomId, linkOpen]);
+
+  // The comment tool opens the panel.
+  useEffect(() => {
+    if (selectedTool === Tools.Comment) setCommentsOpen(true);
+    else setCommentHint(null);
+  }, [selectedTool]);
+
+  // Pins on the canvas: shapes with open threads, counting their comments.
+  useEffect(() => {
+    if (!game) return;
+    const roots = new Map(comments.filter((c) => !c.parentId && !c.resolved).map((c) => [c.id, c.shapeId]));
+    const counts = new Map<string, number>();
+    for (const c of comments) {
+      const shapeId = roots.get(c.parentId ?? c.id);
+      if (shapeId) counts.set(shapeId, (counts.get(shapeId) ?? 0) + 1);
+    }
+    game.setCommentPins(
+      [...counts].map(([shapeId, count]) => ({ shapeId, count, active: commentsOpen && shapeId === commentFocus }))
+    );
+  }, [game, comments, commentFocus, commentsOpen]);
+
   const changeColor = (c: string) => {
     setColor(c);
     game?.setStyle({ color: c });
@@ -842,6 +1108,7 @@ export default function Canvas({
     selectedTool !== Tools.Hand &&
     selectedTool !== Tools.Eraser &&
     selectedTool !== Tools.Laser &&
+    selectedTool !== Tools.Comment &&
     // Frames have one look: a name and a quiet border.
     selectedTool !== Tools.Frame;
 
@@ -892,6 +1159,34 @@ export default function Canvas({
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
             setGrouping({ canGroup: !!event.canGroup, canUngroup: !!event.canUngroup });
+          } else if (event.type === "comment") {
+            const c = event.comment as RoomComment;
+            setComments((list) => {
+              const i = list.findIndex((x) => x.id === c.id);
+              if (i < 0) return [...list, c];
+              const next = list.slice();
+              next[i] = c;
+              return next;
+            });
+            settleComment(c.id);
+          } else if (event.type === "comment-deleted") {
+            const id = event.id as string;
+            setComments((list) => list.filter((c) => c.id !== id && c.parentId !== id));
+            settleComment(id);
+          } else if (event.type === "comment-error") {
+            settleComment(event.id as string, (event.message as string) || "That didn't work");
+          } else if (event.type === "comment-open") {
+            setCommentsOpen(true);
+            setCommentFocus(event.shapeId as string);
+            setCommentDraft(null);
+          } else if (event.type === "comment-new") {
+            setCommentsOpen(true);
+            const shapeId = event.shapeId as string | null;
+            setCommentDraft(shapeId);
+            setCommentFocus(shapeId);
+            setCommentHint(shapeId ? null : "Click a shape to comment on it.");
+          } else if (event.type === "comment-missing") {
+            setMissingShapes(new Set(event.shapeIds as string[]));
           } else if (event.type === "frames") {
             setFrameCount((event.frames as unknown[]).length);
           } else if (event.type === "present") {
@@ -958,6 +1253,19 @@ export default function Canvas({
       showLabel={showLabel}
     />
   );
+  const item = (i: ToolItem, showLabel = false) =>
+    isGroup(i) ? (
+      <ToolGroup
+        key={i.id}
+        group={i}
+        shown={GROUP_OF.get(selectedTool) === i.id ? selectedTool : (groupPicks[i.id] ?? i.tools[0]!.tool)}
+        selected={selectedTool}
+        onSelect={setSelectedTool}
+        showLabel={showLabel}
+      />
+    ) : (
+      tool(i, showLabel)
+    );
 
   return (
     <main className="bg-dots-dark relative h-dvh w-full overflow-hidden">
@@ -1037,9 +1345,9 @@ export default function Canvas({
             </>
           ) : (
             <>
-              {DRAW_TOOLS.map((d) => tool(d))}
+              {DRAW_ITEMS.map((i) => item(i))}
               <Divider />
-              {SHAPE_TOOLS.map((d) => tool(d))}
+              {SHAPE_ITEMS.map((i) => item(i))}
             </>
           )}
         </div>
@@ -1081,9 +1389,9 @@ export default function Canvas({
               <Divider />
               {NAV_TOOLS.map((d) => tool(d, true))}
               <Divider />
-              {DRAW_TOOLS.map((d) => tool(d, true))}
+              {DRAW_ITEMS.map((i) => item(i, true))}
               <Divider />
-              {SHAPE_TOOLS.map((d) => tool(d, true))}
+              {SHAPE_ITEMS.map((i) => item(i, true))}
               <Divider />
               {ERASE_TOOLS.map((d) => tool(d, true))}
             </>
@@ -1215,6 +1523,35 @@ export default function Canvas({
           </span>
         </div>
       </div>
+
+      {commentsOpen && (
+        <CommentsPanel
+          className={`fixed inset-x-3 bottom-20 top-[7.5rem] z-20 transition-opacity duration-200 sm:left-auto sm:right-6 sm:top-36 sm:w-80 md:bottom-24 xl:top-24 ${fade}`}
+          comments={comments}
+          loaded={commentsLoaded}
+          me={me}
+          missing={missingShapes}
+          active={commentFocus}
+          draft={commentDraft}
+          hint={commentHint}
+          showResolved={showResolved}
+          describe={(id) => game?.describeShape(id) ?? null}
+          onFocus={(id) => {
+            setCommentFocus(id);
+            game?.focusShape(id);
+          }}
+          onPost={postComment}
+          onResolve={(id, resolved) => commentWrite(id, { op: "resolve", resolved })}
+          onDelete={(id) => commentWrite(id, { op: "delete" })}
+          onCancelDraft={() => setCommentDraft(null)}
+          onToggleResolved={() => setShowResolved((on) => !on)}
+          onClose={() => {
+            setCommentsOpen(false);
+            setCommentDraft(null);
+            setCommentFocus(null);
+          }}
+        />
+      )}
 
       {presenting && (
         <PresentBar

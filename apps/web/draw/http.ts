@@ -237,3 +237,27 @@ export async function loadShapes(
     after = data.next;
   }
 }
+
+// --- Comments ---
+
+/** A comment pinned to a shape. A thread is a root (parentId null) and its replies. */
+export interface RoomComment {
+  id: string;
+  shapeId: string;
+  parentId: string | null;
+  body: string;
+  author: { id: string; username: string };
+  createdAt: string;
+  /** On a thread's root only. */
+  resolved: boolean;
+  resolvedBy: string | null;
+  resolvedAt: string | null;
+}
+
+/** A room's comments, oldest first, and who's asking (for delete rights). Throws on failure. */
+export function fetchComments(roomId: number) {
+  return authedRequest<{ comments: RoomComment[]; me: { id: string; owner: boolean } }>({
+    method: "GET",
+    url: `/room/${roomId}/comments`,
+  });
+}

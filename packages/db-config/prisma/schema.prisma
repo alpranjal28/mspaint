@@ -24,6 +24,7 @@ model User {
   ownedRooms    Room[]            @relation("RoomAdmin")
   participantIn RoomParticipant[]
   Chats         Chat[]
+  comments      Comment[]
 }
 
 model Room {
@@ -40,6 +41,7 @@ model Room {
   admin        User              @relation("RoomAdmin", fields: [adminId], references: [id])
   participants RoomParticipant[]
   Chats        Chat[]
+  comments     Comment[]
 }
 
 model RoomParticipant {
@@ -76,6 +78,31 @@ model Chat {
   @@index([roomId, shapeId])
   // Loading a room a page at a time, in row order.
   @@index([roomId, id])
+}
+
+// A comment pinned to a shape. A thread is a root comment (parentId null)
+// and its replies; resolving is per thread, on the root. Kept apart from the
+// shape rows: comments aren't drawn, undone or carried in shape history.
+model Comment {
+  // Client-made, so a re-sent write is stored once.
+  id           String    @id
+  roomId       Int
+  // The shape it's pinned to. Not a foreign key: shapes live in Chat rows by
+  // id, and a comment outlives its shape being erased (undo brings it back).
+  shapeId      String
+  userId       String
+  body         String
+  parentId     String?
+  resolved     Boolean   @default(false)
+  resolvedById String?
+  resolvedAt   DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+  room         Room      @relation(fields: [roomId], references: [id])
+  user         User      @relation(fields: [userId], references: [id])
+
+  // Loading a room's comments, oldest first.
+  @@index([roomId, createdAt])
 }
 
 // ToDo: shapes schema with relations, add relations, make strict

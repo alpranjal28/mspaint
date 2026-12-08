@@ -189,10 +189,21 @@ chrome floats on top.
   - **Active:** `bg-sun text-ink`.
   - Every tool has a single-letter shortcut, shown in its tooltip and set as
     `aria-keyshortcuts`; active state uses `aria-pressed`.
+- **Tool families share a slot:** Lines (Line, Arrow), Pens (Pencil,
+  Highlighter), and the less-used shapes (Rounded, Diamond, Triangle) in the
+  third shape slot, after Rectangle and Ellipse, which keep their own buttons.
+  The slot shows the family's last-used tool, remembered per browser
+  (`mspaint:tool-picks`), and one click picks it. Its chevron ("More
+  shapes"), or a second click on the active slot, opens a menu listing the
+  family with each shortcut. Arrow keys move through the menu, `Enter` picks
+  and `Esc` closes. The menu is rendered in a portal, because the bar scrolls
+  sideways and would clip it. Shortcuts pick any tool directly, and the slot
+  follows. Put a new tool in a family when it is a variant of one already
+  there. Keep a tool on its own when it's used all the time.
 - **Top bar lanes (sm and up):** Rooms button on the left, tools in their
   own lane (`left-20 lg:left-36`, `right-6 xl:right-56`), people on the
   right (beside the tools from xl, below them before). The tools never run
-  under either; tool labels show only from 1900px, where the labelled bar
+  under either; tool labels show only from 1640px, where the labelled bar
   fits. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
 - **Hidden duplicates:** desktop and mobile toolbars are separate trees
   toggled with `sm:hidden` and `hidden sm:flex`.
@@ -287,8 +298,8 @@ level, +), Fit, Re-center, Export, Present (when the room has frames), Live.
 
 ### View only
 
-- A viewer gets Hand and Laser only: no shape tools, eraser, lock, undo,
-  redo, layer order or grid. A "View only" badge (Eye icon) sits where the
+- A viewer gets Hand, Laser and Comment only: no shape tools, eraser, lock,
+  undo, redo, layer order or grid. A "View only" badge (Eye icon) sits where the
   tools were; its tooltip says what they can do. Following, zoom, the laser
   and Export still work.
 - Shortcuts for drawing tools do nothing; `Esc` still works.
@@ -444,6 +455,33 @@ look, so the style panel hides for the Frame tool.
   `PageUp` and `Backspace` step back; `Esc` exits. Nothing can be edited
   while presenting. The laser still works.
 
+### Comments
+
+The Comment tool (`C`) pins a comment to a shape. Click a shape (anywhere
+inside an outline, or on a line) and the Comments panel opens with a box for
+it. Clicking empty canvas asks for a shape instead. Frames take a comment only
+where no other shape is. Viewers can comment.
+
+- **Pins:** each shape with open threads gets a speech bubble just off its
+  top-right corner, in screen space (the same size at any zoom). It is sun
+  with an ink outline and the number of comments in those threads ("9+"
+  past nine). It turns cobalt with white text while its thread is open in the
+  panel. Clicking a pin opens its thread, with any tool, and the pointer
+  shows it can be clicked. Pins hide while presenting and are never exported.
+- **Panel:** right side, below the people list, the dark chrome style. Its
+  header shows the open count, a "Resolved n" toggle (resolved threads shown
+  dimmed after the open ones) and a close button. Newest thread first. Each
+  thread is headed by the shape's name ('Sticky note "Ship it"'), which pans
+  to the shape, and by Resolve (mint) or Reopen. The thread the canvas
+  pointed to has a sun border and scrolls into view. "Deleted shape" marks a
+  thread whose shape was erased.
+- **Writing:** `Enter` posts, `Shift+Enter` adds a new line, and `Esc` clears
+  the box, or cancels when it's empty. The text stays until the server has
+  it, and failures show under the box in vermilion.
+- **Deleting** is for the author and the room's owner. A bin appears on
+  hover, and a two-step inline confirm follows: "Delete the thread and its
+  replies?" / Delete / Keep.
+
 ### Laser pointer
 
 Hold and drag to point. The trail is a soft red glow (`LASER_RGB`
@@ -477,6 +515,8 @@ active tool.
 | --- | --- |
 | `H` `V` `T` `L` `A` `P` `M` | Hand, Select, Text, Line, Arrow, Pencil, Highlighter (marker) |
 | `K` | Laser pointer |
+| `C` | Comment: click a shape to comment on it |
+| `Enter` / `Shift+Enter` in a comment box | Post / new line |
 | `R` `U` `O` `D` `G` | Rectangle, Rounded rectangle, Ellipse, Diamond, Triangle |
 | `N` `F` | Sticky note, Frame |
 | `E` | Eraser |

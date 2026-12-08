@@ -290,6 +290,12 @@ const isFrame = (s: Shapes) => s.type === "rect" && s.kind === "frame";
 const FRAME_NAME_SIZE = 14;
 const FRAME_TAG_H = 20; // the name's clickable strip
 const FRAME_TAG_GAP = 4;
+/** Comment pins: radius in screen px, and colours (the sun and cobalt tokens, ink). */
+const PIN_R = 12;
+const PIN_FILL = "#FFC53D";
+const PIN_ACTIVE = "#2F5BFF";
+const PIN_INK = "#1B1A1F";
+
 /** Screen px kept around a frame while presenting it. */
 const PRESENT_MARGIN = 24;
 /** "Frame 2" before "Frame 10": the order frames are presented in. */
@@ -377,6 +383,11 @@ export class Game {
   private canvasDrag = { active: false, startX: 0, startY: 0 };
   private editor: TextEditor | null = null;
   private fontFamily = "sans-serif";
+  /** Shapes with open comment threads: a pin on each (see drawPins). */
+  private pins = new Map<string, { count: number; active: boolean }>();
+  /** Where the pins were last drawn, in canvas px, for clicks. */
+  private pinHits: { shapeId: string; x: number; y: number }[] = [];
+  private lastMissingKey = "";
   /** Sticky notes' handwriting (the page's --font-hand). */
   private handFamily = "cursive";
   private originalShapes = new Map<string, Payload>();
@@ -651,6 +662,9 @@ export class Game {
         });
         this.render();
       } else if (data.type === "join-requests") {
+        this.onRoomEvent?.(data);
+      } else if (data.type === "comment" || data.type === "comment-deleted" || data.type === "comment-error") {
+        // Comments live in React (CommentsPanel); the canvas only draws pins.
         this.onRoomEvent?.(data);
       } else if (data.type === "role") {
         // The owner changed this person's access while the canvas is open.
@@ -1073,6 +1087,149 @@ export class Game {
     ctx.fillStyle = "rgba(244, 240, 228, 0.62)";
     ctx.fill();
     ctx.restore();
+  }
+
+  // --- Comment pins ---
+
+  /** The shapes to pin, from the comments panel: open threads per shape. */
+  public setCommentPins(pins: { shapeId: string; count: number; active: boolean }[]): void {
+    this.pins = new Map(pins.map((p) => [p.shapeId, { count: p.count, active: p.active }]));
+    this.lastMissingKey = ""; // tell the panel again which are gone
+    this.render();
+  }
+
+  /** What a comment pins to under `pos`: the top shape there, else a frame. */
+  private commentTargetAt(pos: Point): Payload | undefined {
+    const pad = 4 / this.current.scale;
+    for (let i = this.tempShapes.length - 1; i >= 0; i--) {
+      const s = this.tempShapes[i]!;
+      if (isFrame(s.shape)) continue;
+      if (this.isPointInShape(pos, s) || this.containsPoint(s, pos, pad)) return s;
+    }
+    for (let i = this.tempShapes.length - 1; i >= 0; i--) {
+      const s = this.tempShapes[i]!;
+      if (isFrame(s.shape) && this.containsPoint(s, pos)) return s;
+    }
+    return undefined;
+  }
+
+  /** Each pinned shape gets a speech bubble at its top-right corner, in screen space. */
+  private drawPins() {
+    this.pinHits = [];
+    if (!this.pins.size) return;
+    const byId = new Map<string, Payload>();
+    for (const s of this.tempShapes) if (this.pins.has(s.id)) byId.set(s.id, s);
+    // Shapes erased (by anyone): their threads say so in the panel.
+    const missing = [...this.pins.keys()].filter((id) => !byId.has(id)).sort();
+    const key = missing.join("|");
+    if (key !== this.lastMissingKey) {
+      this.lastMissingKey = key;
+      this.onRoomEvent?.({ type: "comment-missing", shapeIds: missing });
+    }
+    if (this.presenting) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.setLineDash([]);
+    ctx.font = "700 11px system-ui, sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const [shapeId, pin] of this.pins) {
+      const shape = byId.get(shapeId);
+      const b = shape && this.getShapeBoundingBox(shape);
+      if (!b) continue;
+      // The tail's tip just off the corner; the bubble up and to the right of it.
+      const tipX = b.maxX * this.current.scale + this.current.x + 2;
+      const tipY = b.minY * this.current.scale + this.current.y - 2;
+      const x = tipX + PIN_R + 2;
+      const y = tipY - PIN_R - 2;
+      if (x < -PIN_R || y < -PIN_R || x > this.canvas.width + PIN_R || y > this.canvas.height + PIN_R) continue;
+      // A speech bubble: the circle, open around its lower left, with the tail there.
+      const toward = Math.PI * 0.75; // down-left, in canvas angles
+      const gap = 0.32;
+      ctx.beginPath();
+      ctx.arc(x, y, PIN_R, toward + gap, toward - gap + Math.PI * 2);
+      ctx.lineTo(tipX, tipY);
+      ctx.closePath();
+      ctx.fillStyle = pin.active ? PIN_ACTIVE : PIN_FILL;
+      ctx.fill();
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = PIN_INK;
+      ctx.stroke();
+      ctx.fillStyle = pin.active ? "#FFFFFF" : PIN_INK;
+      ctx.fillText(pin.count > 9 ? "9+" : String(pin.count), x, y + 0.5);
+      this.pinHits.push({ shapeId, x, y });
+    }
+    ctx.restore();
+  }
+
+  /** The pinned shape whose bubble is under the pointer, if any (topmost drawn last). */
+  private pinAt(e: MouseEvent): string | undefined {
+    if (!this.pinHits.length) return undefined;
+    const rect = this.canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    for (let i = this.pinHits.length - 1; i >= 0; i--) {
+      const p = this.pinHits[i]!;
+      if ((x - p.x) ** 2 + (y - p.y) ** 2 <= (PIN_R + 3) ** 2) return p.shapeId;
+    }
+    return undefined;
+  }
+
+  /** Brings a shape into view (and selects it, with the Select tool). False if it's gone. */
+  public focusShape(shapeId: string): boolean {
+    const shape = this.tempShapes.find((s) => s.id === shapeId);
+    const b = shape && this.getShapeBoundingBox(shape);
+    if (!shape || !b) return false;
+    this.stopFollowing();
+    // Zoom out only if it doesn't fit; never zoom in.
+    const w = Math.max(b.maxX - b.minX, 1);
+    const h = Math.max(b.maxY - b.minY, 1);
+    const fit = Math.min((this.canvas.width - 2 * FIT_MARGIN) / w, (this.canvas.height - 2 * FIT_MARGIN) / h);
+    const scale = Math.max(Math.min(this.target.scale, fit), MIN_SCALE);
+    this.target.scale = scale;
+    this.target.x = this.canvas.width / 2 - ((b.minX + b.maxX) / 2) * scale;
+    this.target.y = this.canvas.height / 2 - ((b.minY + b.maxY) / 2) * scale;
+    if (this.selectedTool === Tools.Interact) {
+      this.selection.selectedShapes = [shape];
+      this.selection.selectedShape = shape;
+    }
+    this.animate();
+    this.render();
+    return true;
+  }
+
+  /** A few words naming a shape, for the comments panel: 'Sticky note "Ship it"'. Null if it's gone. */
+  public describeShape(shapeId: string): string | null {
+    const p = this.tempShapes.find((s) => s.id === shapeId);
+    if (!p) return null;
+    const s = p.shape;
+    let name: string;
+    let words: string | undefined;
+    if (s.type === "rect") {
+      const kinds: Record<string, string> = {
+        rounded: "Rounded rectangle",
+        diamond: "Diamond",
+        triangle: "Triangle",
+        sticky: "Sticky note",
+        frame: "Frame",
+      };
+      name = (s.kind && kinds[s.kind]) || "Rectangle";
+      words = s.label;
+    } else if (s.type === "ellipse") {
+      name = "Ellipse";
+      words = s.label;
+    } else if (s.type === "line") {
+      name = s.startBind || s.endBind ? "Connector" : s.arrowEnd ? "Arrow" : "Line";
+    } else if (s.type === "pencil") {
+      name = s.highlight ? "Highlight" : "Drawing";
+    } else {
+      name = "Text";
+      words = s.text;
+    }
+    const short = words?.trim().replace(/\s+/g, " ");
+    return short ? `${name} “${short.length > 28 ? short.slice(0, 27) + "…" : short}”` : name;
   }
 
   public setToolLock(locked: boolean): void {
@@ -2105,8 +2262,23 @@ export class Game {
   }
 
   private onMouseDown = (e: MouseEvent) => {
-    // View-only: look around and point, nothing else.
-    if (this.readOnly && this.selectedTool !== Tools.Hand && this.selectedTool !== Tools.Laser) return;
+    // A comment pin opens its thread, whatever the tool (and for viewers too).
+    if (!this.presenting && e.button === 0) {
+      const pinned = this.pinAt(e);
+      if (pinned) {
+        if (this.editor) this.commitTextEditor();
+        this.onRoomEvent?.({ type: "comment-open", shapeId: pinned });
+        return;
+      }
+    }
+    // View-only: look around, point and comment, nothing else.
+    if (
+      this.readOnly &&
+      this.selectedTool !== Tools.Hand &&
+      this.selectedTool !== Tools.Laser &&
+      this.selectedTool !== Tools.Comment
+    )
+      return;
     const pos = this.getMousePos(e);
     if (this.presenting && this.selectedTool !== Tools.Laser) return;
 
@@ -2144,6 +2316,14 @@ export class Game {
       case Tools.Sticky:
         this.placeSticky(this.snapPoint(pos, e));
         break;
+
+      case Tools.Comment: {
+        // Keep focus where it is: the comment box takes it next.
+        e.preventDefault();
+        const target = this.commentTargetAt(pos);
+        this.onRoomEvent?.({ type: "comment-new", shapeId: target?.id ?? null });
+        break;
+      }
 
       case Tools.Text: {
         // Clicking existing text edits it; anywhere else starts new text.
@@ -2383,6 +2563,10 @@ export class Game {
     const pos = this.getMousePos(e);
     this.pointer = pos;
     this.queueCursor(pos);
+    // Over a comment pin (not mid-drag): a pointer, from a CSS rule that
+    // outranks the tool cursors set inline (globals.css, canvas[data-pin]).
+    const onPin = e.buttons === 0 && !this.presenting && !!this.pinAt(e);
+    if (onPin !== (this.canvas.dataset.pin === "1")) this.canvas.dataset.pin = onPin ? "1" : "";
     if (this.laserActive) {
       this.laserPoint(pos);
       return;
@@ -3715,6 +3899,7 @@ export class Game {
     this.drawBindHints();
     this.drawGuides();
     this.shapeBoundingBox();
+    this.drawPins();
     this.drawLasers();
     this.drawRemoteCursors();
     this.syncTextEditor(); // follow pan and zoom

@@ -509,6 +509,72 @@ app.get("/room/:roomId/shapes", middleware, async (req, res) => {
   }
 });
 
+// A room's comments, oldest first, for anyone with access to it. Live
+// changes arrive over the WebSocket (see apps/ws-backend), in this same shape.
+const COMMENTS_MAX = 5_000;
+app.get("/room/:roomId/comments", middleware, async (req, res) => {
+  try {
+    const roomId = Number(req.params.roomId);
+    if (!Number.isInteger(roomId)) {
+      res.status(400).json({ message: "Invalid request" });
+      return;
+    }
+    const userId = req.user.userId;
+    const room = await prismaClient.room.findFirst({
+      where: {
+        id: roomId,
+        OR: [{ adminId: userId }, { participants: { some: { userId, status: "approved" } } }],
+      },
+      select: { adminId: true },
+    });
+    if (!room) {
+      res.status(403).json({ message: "Access denied" });
+      return;
+    }
+    const rows = await prismaClient.comment.findMany({
+      where: { roomId },
+      orderBy: { createdAt: "asc" },
+      take: COMMENTS_MAX,
+      select: {
+        id: true,
+        shapeId: true,
+        parentId: true,
+        body: true,
+        resolved: true,
+        resolvedAt: true,
+        resolvedById: true,
+        createdAt: true,
+        userId: true,
+        user: { select: { username: true } },
+      },
+    });
+    const resolverIds = [...new Set(rows.map((r) => r.resolvedById).filter((id): id is string => !!id))];
+    const resolvers = new Map(
+      (
+        await prismaClient.user.findMany({ where: { id: { in: resolverIds } }, select: { id: true, username: true } })
+      ).map((u) => [u.id, u.username])
+    );
+    res.json({
+      comments: rows.map((c) => ({
+        id: c.id,
+        shapeId: c.shapeId,
+        parentId: c.parentId,
+        body: c.body,
+        author: { id: c.userId, username: c.user.username },
+        createdAt: c.createdAt.toISOString(),
+        resolved: c.resolved,
+        resolvedBy: c.resolvedById ? (resolvers.get(c.resolvedById) ?? null) : null,
+        resolvedAt: c.resolvedAt?.toISOString() ?? null,
+      })),
+      // Who's asking: they may delete their own comments, the owner any.
+      me: { id: userId, owner: room.adminId === userId },
+    });
+  } catch (error) {
+    console.error("Get comments error:", error);
+    res.status(500).json({ message: "Failed to fetch comments" });
+  }
+});
+
 // current user delete an owned room 
 app.delete(
   "/room/:roomId/delete",
@@ -540,6 +606,9 @@ app.delete(
 
       // Delete all related records first (due to foreign key constraints)
       await prismaClient.$transaction([
+        prismaClient.comment.deleteMany({
+          where: { roomId },
+        }),
         prismaClient.chat.deleteMany({
           where: { roomId },
         }),

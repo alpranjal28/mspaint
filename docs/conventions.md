@@ -132,6 +132,25 @@ read `localStorage` or call the API with raw axios outside of it.
 - A network error never signs anyone out: `refreshAccessToken()` throws when
   the server can't be reached and returns false only when it says no.
 
+## Comments
+
+Comments live in their own `Comment` table, not in shape rows. They aren't
+drawn, undone or carried in shape history, and they have authors and a
+resolved state. A thread is a root comment (`parentId` null) on a `shapeId`,
+plus its replies. Resolving is per thread, on the root. `shapeId` is not a
+foreign key, because shapes are `Chat` rows found by id. A comment outlives
+its shape being erased, and the panel shows "Deleted shape" until undo
+brings the shape back.
+
+The client keeps comments in React (`Canvas.tsx` and `CommentsPanel.tsx`).
+It loads them with `fetchComments()` on open and again after each
+reconnect. Writes go over the WebSocket and wait for the room's echo, with
+an 8s timeout, and the text stays in the box until then. Offline, a write
+is refused at once with a message; comments have no outbox. `Game` only
+draws the pins (`setCommentPins()`) and reports clicks on them and on
+shapes with the Comment tool as `comment-open` and `comment-new` events. It
+reports shapes that are gone as `comment-missing`.
+
 ## Data model: the shape `Payload`
 
 Each shape is a JSON `Payload` stored whole in `Chat.message`, one row per shape:
@@ -281,7 +300,8 @@ send cursors, the laser and their viewport.
 | `GET /rooms` | user | Owned and joined rooms, with `status`, `role`, `pendingCount`, `memberCount`. Owners also get `shareCode` and `viewCode` (older rooms get a `viewCode` here on first read). |
 | `GET /room/:roomId` | member | Every stored row, erased ones included (tests and tools; the canvas doesn't use it) |
 | `GET /room/:roomId/shapes?after=&limit=` | member | The live shapes, oldest first, a page at a time: `{ shapes: string[], next }`. Pass `next` as `after` for the following page; `null` means that was the last. `limit` defaults to 1000, at most 5000. |
-| `DELETE /room/:roomId/delete` | owner | Delete the room |
+| `GET /room/:roomId/comments` | member | Every comment, oldest first (up to 5000): `{ comments, me: { id, owner } }`. Each comment is `{ id, shapeId, parentId, body, author: { id, username }, createdAt, resolved, resolvedBy, resolvedAt }`, the same shape the WebSocket sends. `me` says what the caller may delete. |
+| `DELETE /room/:roomId/delete` | owner | Delete the room, with its shapes, members and comments |
 | `POST /room/:roomId/leave` | member | Leave the room |
 | `GET /room/:roomId/members` | owner | Pending and approved members, with `role` |
 | `POST /room/:roomId/members/:userId/role` | owner | Body `{ role: "editor" \| "viewer" }`, for a pending or approved member. Open canvases switch within about 2s. `400` bad role, `404` not a member. |
@@ -346,6 +366,7 @@ minutes."
 | `presence-request` | `roomId` | Answered with `presence`. The canvas sends it once it's listening, because it mounts after `subscribed`. |
 | `ping` | none | Answered with `pong`. The client sends one every 5s and treats 12s of silence as a dead link: on bad wifi a socket can go quiet without ever closing. |
 | `viewport` | `roomId`, `x`, `y`, `scale`, `width`, `height` | This client's view (the `current` transform and canvas size), sent when it changes, at most every 100ms. Validated, kept per connection for `presence`, **relayed only, never stored**. |
+| `comment` | `roomId`, `id`, `op`, and per op: `add` `body`, then `shapeId` (a new thread) or `parentId` (a reply); `resolve` `resolved: boolean`; `delete` | Comments. Any subscribed connection, **viewers included**: commenting doesn't change the drawing. `id` is client-made: a re-sent `add` is stored once and confirmed again. `body` is trimmed, 1 to 2000 characters. A thread's `shapeId` must be a shape of the room (erased counts: undo brings it back); a reply's parent must be a root comment in the room, and the reply takes its shape. Resolve and reopen apply to roots, by anyone. Delete only by the author or the room's owner; a root takes its replies. Counts against the write limit. |
 | `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
 ### Server to client
@@ -363,6 +384,9 @@ minutes."
 | `presence-join` / `presence-leave` | Someone subscribed / left (unsubscribe, close, or removal). `presence-join` repeats when their name finishes loading, so clients upsert by `connId`. |
 | `viewport` | Someone's view (`connId` and the fields above), for following |
 | `laser` | Someone else's laser points (`connId`, `userId`, `points`) |
+| `comment` | A comment was stored or changed (add, resolve, reopen), as `comment` in the HTTP shape. To everyone in the room, **the sender included**: that's its confirmation. Upsert by `id`. |
+| `comment-deleted` | `id` was deleted, with its replies if it was a root. To everyone, the sender included. |
+| `comment-error` | To the sender only: `id` and a `message` to show (empty body, not your comment, gone, ...). |
 | `join-requests` | Owner only: the current pending list for the room, each with the `role` asked for |
 | `access-revoked` | You were removed. The socket then closes with code **4003**. |
 

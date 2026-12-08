@@ -75,3 +75,9 @@
     @apply font-mono text-xs font-medium uppercase tracking-[0.18em] text-ink-soft;
   }
 }
+
+/* Over a comment pin on the canvas (set by Game): it's a button. Outranks
+   the tool cursor Game sets inline. */
+canvas[data-pin="1"] {
+  cursor: pointer !important;
+}

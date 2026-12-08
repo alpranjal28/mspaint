@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { storedShapes } from "../../lib/db";
-import { button, drag, gotoCanvas, newCanvas, signInContext, trackErrors } from "../../lib/canvas";
+import { button, drag, gotoCanvas, newCanvas, pixel, signInContext, trackErrors } from "../../lib/canvas";
 
 test("grouping: Ctrl+G makes shapes select, move and undo as one", async ({ page, browser }) => {
   const errors = trackErrors(page);
@@ -65,6 +65,10 @@ test("grouping: Ctrl+G makes shapes select, move and undo as one", async ({ page
     const other = await ctx.newPage();
     await signInContext(ctx, user);
     await gotoCanvas(other, room.id);
+    // The board loads after the canvas mounts (slower when the machine is
+    // busy): wait for the rectangle's left edge before grabbing it.
+    await other.mouse.move(1150, 90);
+    await expect.poll(async () => (await pixel(other, 300, 340))[0], "the board has loaded").toBeGreaterThan(200);
     await other.keyboard.press("v");
     await drag(other, [300, 340], [350, 340]);
     await expect.poll(() => at(1).x, "their drag moved the whole group").toBe(600);

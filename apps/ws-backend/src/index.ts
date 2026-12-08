@@ -264,6 +264,64 @@ setInterval(() => {
   }
 }, HEARTBEAT_MS);
 
+// --- Comments ---
+// Pinned to shapes, stored in their own table. Anyone in the room may add,
+// reply, resolve and reopen (viewers too: commenting doesn't change the
+// drawing). Deleting is for the comment's author or the room's owner.
+const COMMENT_MAX = 2_000;
+const ID_MAX = 100;
+
+const commentSelect = {
+  id: true,
+  shapeId: true,
+  parentId: true,
+  body: true,
+  resolved: true,
+  resolvedAt: true,
+  resolvedById: true,
+  createdAt: true,
+  userId: true,
+  user: { select: { username: true } },
+} as const;
+type CommentRow = {
+  id: string;
+  shapeId: string;
+  parentId: string | null;
+  body: string;
+  resolved: boolean;
+  resolvedAt: Date | null;
+  resolvedById: string | null;
+  createdAt: Date;
+  userId: string;
+  user: { username: string };
+};
+
+/** What clients see of a comment (the HTTP API sends the same shape). */
+async function commentOut(c: CommentRow) {
+  const resolver = c.resolvedById
+    ? await prismaClient.user.findUnique({ where: { id: c.resolvedById }, select: { username: true } })
+    : null;
+  return {
+    id: c.id,
+    shapeId: c.shapeId,
+    parentId: c.parentId,
+    body: c.body,
+    author: { id: c.userId, username: c.user.username },
+    createdAt: c.createdAt.toISOString(),
+    resolved: c.resolved,
+    resolvedBy: resolver?.username ?? null,
+    resolvedAt: c.resolvedAt?.toISOString() ?? null,
+  };
+}
+
+/** To everyone in the room, the sender included (that's their confirmation). */
+function toRoom(roomId: number, payload: object) {
+  const data = JSON.stringify(payload);
+  roomMap.get(roomId)?.forEach((client) => {
+    if (client.readyState === WebSocket.OPEN) client.send(data);
+  });
+}
+
 /** This connection left the room: its cursor and presence go. */
 function announceLeave(ws: WebSocket, roomId: number) {
   const user = userMap.get(ws);
@@ -477,6 +535,86 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         userId,
         points,
       });
+      return;
+    }
+
+    // --- Comments: stored, then sent to the whole room ---
+    if (parsedData.type === "comment") {
+      const roomId = Number(parsedData.roomId);
+      // Subscribed means approved; removals cut the subscription (see
+      // syncMemberships), so this is the access check on every write.
+      if (!connection.rooms.has(roomId)) return;
+      if (!connection.writes.take()) return dropped("writes");
+      const id = parsedData.id;
+      if (typeof id !== "string" || !id || id.length > ID_MAX) return;
+      const fail = (message: string) => send(ws, { type: "comment-error", roomId, id, message });
+
+      if (parsedData.op === "add") {
+        const body = typeof parsedData.body === "string" ? parsedData.body.trim() : "";
+        if (!body) return fail("Write something first");
+        if (body.length > COMMENT_MAX) return fail(`Keep it under ${COMMENT_MAX} characters`);
+        // A re-sent add: confirm what's stored.
+        const known = await prismaClient.comment.findUnique({ where: { id }, select: commentSelect });
+        if (known) {
+          const room = await prismaClient.comment.findUnique({ where: { id }, select: { roomId: true } });
+          if (room?.roomId !== roomId) return fail("That comment id is taken");
+          return send(ws, { type: "comment", roomId, comment: await commentOut(known) });
+        }
+        let shapeId: string;
+        let parentId: string | null = null;
+        if (parsedData.parentId !== undefined && parsedData.parentId !== null) {
+          // A reply: to a thread (a root comment) in this room, on its shape.
+          if (typeof parsedData.parentId !== "string") return;
+          const parent = await prismaClient.comment.findFirst({
+            where: { id: parsedData.parentId, roomId, parentId: null },
+            select: { id: true, shapeId: true },
+          });
+          if (!parent) return fail("That thread is gone");
+          shapeId = parent.shapeId;
+          parentId = parent.id;
+        } else {
+          shapeId = parsedData.shapeId;
+          if (typeof shapeId !== "string" || !shapeId || shapeId.length > ID_MAX) return;
+          // Only on shapes of this room (erased ones too: undo restores them).
+          const shape = await prismaClient.chat.findFirst({ where: { roomId, shapeId }, select: { id: true } });
+          if (!shape) return fail("That shape isn't in this room");
+        }
+        const row = await prismaClient.comment.create({
+          data: { id, roomId, shapeId, parentId, userId, body },
+          select: commentSelect,
+        });
+        return toRoom(roomId, { type: "comment", roomId, comment: await commentOut(row) });
+      }
+
+      // Resolve, reopen and delete act on a comment of this room.
+      const found = await prismaClient.comment.findFirst({
+        where: { id, roomId },
+        select: { id: true, userId: true, parentId: true },
+      });
+      if (!found) return fail("That comment is gone");
+
+      if (parsedData.op === "resolve") {
+        if (found.parentId) return fail("Resolve the thread, not a reply");
+        const resolved = parsedData.resolved !== false;
+        const row = await prismaClient.comment.update({
+          where: { id },
+          data: resolved
+            ? { resolved: true, resolvedById: userId, resolvedAt: new Date() }
+            : { resolved: false, resolvedById: null, resolvedAt: null },
+          select: commentSelect,
+        });
+        return toRoom(roomId, { type: "comment", roomId, comment: await commentOut(row) });
+      }
+
+      if (parsedData.op === "delete") {
+        if (found.userId !== userId) {
+          const room = await prismaClient.room.findUnique({ where: { id: roomId }, select: { adminId: true } });
+          if (room?.adminId !== userId) return fail("Only its author or the room's owner can delete it");
+        }
+        // A thread goes with its replies.
+        await prismaClient.comment.deleteMany({ where: { roomId, OR: [{ id }, { parentId: id }] } });
+        return toRoom(roomId, { type: "comment-deleted", roomId, id });
+      }
       return;
     }
 
