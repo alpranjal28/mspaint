@@ -1034,7 +1034,11 @@ export default function Canvas({
   const [frameCount, setFrameCount] = useState(0);
   const [presenting, setPresenting] = useState<PresentState | null>(null);
   // Images being added (pasted, dropped), and the last thing that went wrong.
-  const [uploads, setUploads] = useState<{ pending: number; error: string | null }>({ pending: 0, error: null });
+  const [uploads, setUploads] = useState<{ pending: number; waiting: boolean; error: string | null }>({
+    pending: 0,
+    waiting: false,
+    error: null,
+  });
   useEffect(() => {
     if (!uploads.error) return;
     const t = window.setTimeout(() => setUploads((u) => ({ ...u, error: null })), 6_000);
@@ -1308,8 +1312,9 @@ export default function Canvas({
           } else if (event.type === "images") {
             const pending = event.pending as number;
             const error = (event.error as string | null) ?? null;
+            const waiting = !!event.waiting;
             // A new batch starting clears an old error; one ending may bring one.
-            setUploads((u) => ({ pending, error: error ?? (pending > u.pending ? null : u.error) }));
+            setUploads((u) => ({ pending, waiting, error: error ?? (pending > u.pending ? null : u.error) }));
           } else if (event.type === "presenter") {
             const p = event.presenter as { username: string } | null;
             setRoomPresenter(p ? { username: p.username, watching: !!event.watching } : null);
@@ -1577,7 +1582,13 @@ export default function Canvas({
             ) : (
               <>
                 <Spinner className="h-4 w-4" />
-                {uploads.pending === 1 ? "Adding the image…" : `Adding ${uploads.pending} images…`}
+                {uploads.waiting
+                  ? uploads.pending === 1
+                    ? "The image will be saved when you're back online"
+                    : `${uploads.pending} images will be saved when you're back online`
+                  : uploads.pending === 1
+                    ? "Adding the image…"
+                    : `Adding ${uploads.pending} images…`}
               </>
             )}
           </div>

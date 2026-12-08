@@ -397,7 +397,8 @@ send cursors, the laser and their viewport.
 | `POST /room/:roomId/share-code/reset` | owner | Issue a new share code. Existing members keep access. |
 | `POST /room/:roomId/view-code/reset` | owner | Issue a new view-only code. Existing members keep access. |
 | `POST /room/:roomId/images` | editor | Body: the file's bytes (any `Content-Type`). Stores a picture and returns `201 { id, mime, width, height }`. The server reads the type and size from the bytes; only PNG, JPEG, GIF and WebP are taken (`415` otherwise, SVG included). `413` over 3 MB a file, 8192 px a side or 20 megapixels, or 50 MB a room. Viewers get `403`. |
-| `GET /room/:roomId/images/:imageId` | member | The bytes, typed as stored, `nosniff`, a sandboxing CSP, cached for a year (ids never change). `404` for an image of another room. |
+| `PUT /room/:roomId/images/:imageId` | editor | The same, under the client's own id (a uuid), which is what the canvas uses. Safe to send again: if that id is already stored in this room it answers `200` with what's stored (the bytes sent are ignored); stored in another room, `409`. |
+| `GET /room/:roomId/images/:imageId` | member | The bytes, typed as stored, `nosniff`, a sandboxing CSP, cached for a year (ids never change). `404` for an image of another room, or one not uploaded yet. `410` when a shape in the room has used that id for over an hour and the file never came. |
 | `GET /chats/:slug` | member | The room's `{ id, slug }` by name. `404` for anyone else, since names can be guessed. |
 
 CORS allows only listed origins, with credentials on. Set the list with
@@ -416,7 +417,7 @@ minutes."
 | `POST /signup` | 5 per hour | IP |
 | `POST /refresh-token` | 60 per 15 min | IP |
 | `POST /room/join` | 20 per 15 min | user |
-| `POST /room/:roomId/images` | 60 per 15 min | user |
+| `POST` / `PUT /room/:roomId/images…` | 60 per 15 min | user |
 
 - Counters are **in memory, per process**: a restart clears them and two
   instances don't share them. Move them to Redis or Postgres before running
@@ -458,6 +459,7 @@ minutes."
 | `viewport` | `roomId`, `x`, `y`, `scale`, `width`, `height` | This client's view (the `current` transform and canvas size), sent when it changes, at most every 100ms. Validated, kept per connection for `presence`, **relayed only, never stored**. |
 | `comment` | `roomId`, `id`, `op`, and per op: `add` `body`, then `shapeId` (a new thread) or `parentId` (a reply), and optionally `mentions` (user ids, at most 20); `resolve` `resolved: boolean`; `delete` | Comments. Any subscribed connection, **viewers included**: commenting doesn't change the drawing. `id` is client-made: a re-sent `add` is stored once and confirmed again. `body` is trimmed, 1 to 2000 characters. A thread's `shapeId` must be a shape of the room (erased counts: undo brings it back); a reply's parent must be a root comment in the room, and the reply takes its shape. `mentions` keeps only members of the room other than the author; anything else is dropped quietly. Resolve and reopen apply to roots, by anyone. Delete only by the author or the room's owner; a root takes its replies. Counts against the write limit. |
 | `present` | `roomId`, `frameId` (a string up to 100 chars, or `null`) | Presenting to the room: a frame id starts, or moves to that frame; `null` stops. Any subscribed connection, **viewers included** (it changes nothing). One presenter per room: a new one takes over. A stop from anyone but the presenter is ignored. Held in memory, **never stored**; it ends when the presenter stops, unsubscribes, is removed or drops. A presenter who reconnects sends it again. |
+| `image-ready` | `roomId`, `imageId` (a string) | Our upload of that picture is stored. Relayed to the room's other connections as is, never stored; they load the picture now if they were waiting for it. |
 | `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
 ### Server to client
@@ -518,15 +520,39 @@ of a shape share it.
   side, over 1 MB, or not a type the server keeps (BMP, say), it is shrunk
   and re-encoded as WebP first. It is uploaded, then placed as one undo
   step at the pointer, at its on-screen size (pixels / `devicePixelRatio`),
-  shrunk to 60% of the view. Images need a connection: there is no
-  offline outbox for uploads. A failed one shows in the "Images" notice.
+  shrunk to 60% of the view.
+- **Uploading** (`queueUpload()` / `flushUploads()`): nothing waits on the
+  network. The picture gets a client-made id (`crypto.randomUUID()`), shows
+  from memory, and its shape goes out through the shape outbox like any
+  other, while the bytes wait in `uploads` and go one at a time by `PUT`.
+  Offline, they wait for the browser's `online` event (or a rejoin); no
+  answer, a 5xx or a 429 is retried with backoff (up to 30s apart, or the
+  server's `Retry-After`). A refusal (any other 4xx) takes the picture's
+  shapes off the board and out of the undo history (`dropImage()`), and
+  shows the server's message in the "Images" notice. Uploads still waiting
+  count in `unsaved`, so they hold "Everything's saved" and the leave and
+  close warnings. A stored upload sends `image-ready` to the room.
 - **Showing:** `imageEntry(id)` fetches each picture once per canvas, as a
   blob through `authedRequest`, and keeps the bitmap. Until it loads (or if
-  it can't), a dashed placeholder says so.
+  it can't), a dashed placeholder says so. A `404` (or no answer) means the
+  upload isn't there yet: the entry is `waiting`, tried again with backoff
+  (2s, doubling, up to a minute), and at once on `image-ready`. A `410`
+  means it never will be (the uploader left first): "Image unavailable",
+  and no more looking.
 - **Copying across rooms:** clipboard JSON carries `room`. Pasted in another
-  room, each image is fetched from the old room and uploaded to the new one
-  before the shapes are pasted, since an image is only served to its own
-  room's members.
+  room, each image is fetched from the old room (since an image is only
+  served to its own room's members), given a new id and queued for upload
+  here, then the shapes are pasted.
+- **Copying out:** `Ctrl/⌘+C` also writes a PNG of the selection (the PNG
+  export) with the async Clipboard API, next to our JSON as `text/plain`, so
+  a copy pastes as a picture into other apps. Where the browser refuses,
+  only the text is copied. Pasting on a board still reads the JSON first.
+- **Never arrived:** a picture's shape is saved before its file, so a
+  shape can outlive an upload that never happened (the tab closed while
+  offline). Each hourly run first calls `erase_orphan_image_shapes(cutoff)`
+  (an hour, `IMAGE_ARRIVAL_MS`), which erases picture shapes over an hour
+  old with no image of that id in their room. They then go with the other
+  erased shapes. An uploader still retrying after an hour loses the shape.
 - **Clean-up:** after the shape purge, each hourly run calls
   `purge_unused_images(cutoff)`, which deletes images over a day old that
   no row in their room mentions. That covers uploads never placed, and

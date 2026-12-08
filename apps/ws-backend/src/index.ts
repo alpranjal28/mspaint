@@ -534,6 +534,18 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       return;
     }
 
+    // --- An image finished uploading: those showing its placeholder load it ---
+    // Relayed only. Anyone in the room may send it: the worst a false one
+    // does is make others ask the HTTP API, which checks access, again.
+    if (parsedData.type === "image-ready") {
+      const roomId = Number(parsedData.roomId);
+      if (!connection.rooms.has(roomId)) return;
+      const imageId = parsedData.imageId;
+      if (typeof imageId !== "string" || !imageId || imageId.length > ID_MAX) return;
+      relayToRoom(roomId, ws, { type: "image-ready", roomId, imageId });
+      return;
+    }
+
     // --- Laser pointer: relayed only, never stored ---
     // Clients batch points every ~30ms; anything faster or bigger is dropped.
     if (parsedData.type === "laser") {

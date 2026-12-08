@@ -15,6 +15,8 @@ import {
   TextProps,
   RectKind,
   fetchImage,
+  statusOf,
+  UploadError,
   uploadImage,
 } from "./http";
 
@@ -305,6 +307,22 @@ const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 const IMAGE_VIEW_SHARE = 0.6;
 /** Between images placed side by side, in world units. */
 const IMAGE_GAP = 24;
+/** Our upload, failing for a while (offline, a server error): tried at most this far apart. */
+const UPLOAD_RETRY_MAX_MS = 30_000;
+/** Someone else's picture that isn't stored yet: looked for at most this far apart. */
+const IMAGE_WAIT_MAX_MS = 60_000;
+
+/** A picture on the board, by image id (see Game.images). */
+type ImageEntry = {
+  state: "loading" | "ready" | "waiting" | "error";
+  bitmap?: ImageBitmap;
+  blob?: Blob;
+  /** Settles when the latest attempt to load it does. */
+  done: Promise<void>;
+  /** Attempts that found it not there yet, and the timer for the next. */
+  tries: number;
+  retry?: number;
+};
 
 /** Image files in a paste or drop, in order. */
 function imageFiles(data: DataTransfer | null | undefined): File[] {
@@ -442,14 +460,20 @@ export class Game {
   private presenting: string | null = null;
   /**
    * Pictures by image id: loading, ready (the bitmap, and the file for SVG
-   * export) or failed. Loaded once per Game, when first drawn.
+   * export), waiting (its shape is here but the upload isn't yet: tried
+   * again now and then, and at once on "image-ready") or failed. Loaded once
+   * per Game, when first drawn; ours are ready from the start.
    */
-  private images = new Map<
-    string,
-    { state: "loading" | "ready" | "error"; bitmap?: ImageBitmap; blob?: Blob; done: Promise<void> }
-  >();
-  /** Image uploads in flight (the "Adding image" notice). */
-  private uploading = 0;
+  private images = new Map<string, ImageEntry>();
+  /**
+   * Our pictures still to be stored, oldest first: their shapes are already
+   * on the board. Sent one at a time, again after a failure, until the
+   * server stores or refuses each.
+   */
+  private uploads: { imageId: string; blob: Blob; tries: number; nextAt: number }[] = [];
+  private uploadBusy = false;
+  /** Pictures being read for the queue (copied from another room). */
+  private fetching = 0;
   /** Someone else presenting to the room (null: nobody, or this user). */
   private roomPresenter: { connId: string; username: string; frameId: string } | null = null;
   /**
@@ -582,7 +606,11 @@ export class Game {
     this.init();
     this.initSocket();
     this.initEvents();
-    this.outboxTick = window.setInterval(() => this.flushOutbox(), 1_000);
+    this.outboxTick = window.setInterval(() => {
+      this.flushOutbox();
+      void this.flushUploads();
+    }, 1_000);
+    window.addEventListener("online", this.onOnline);
     // Now that this canvas is listening: who's here already?
     this.sendRaw({ type: "presence-request", roomId: this.roomId });
   }
@@ -751,6 +779,10 @@ export class Game {
         this.onRoomEvent?.(data);
       } else if (data.type === "presenter") {
         this.onPresenter(data.presenter ?? null);
+      } else if (data.type === "image-ready" && typeof data.imageId === "string") {
+        // Someone's upload landed: show it if we were waiting for it.
+        const entry = this.images.get(data.imageId);
+        if (entry && entry.state !== "ready") this.fetchEntry(data.imageId, entry);
       } else if (data.type === "comment" || data.type === "comment-deleted" || data.type === "comment-error") {
         // Comments live in React (CommentsPanel); the canvas only draws pins.
         this.onRoomEvent?.(data);
@@ -1740,11 +1772,28 @@ export class Game {
     if (!selected.length || !e.clipboardData) return;
     e.preventDefault();
     // The room goes along: pasted elsewhere, its images are copied over.
-    e.clipboardData.setData(
-      "text/plain",
-      JSON.stringify({ type: CLIPBOARD_TYPE, version: 1, room: this.roomId, shapes: selected })
-    );
+    const text = JSON.stringify({ type: CLIPBOARD_TYPE, version: 1, room: this.roomId, shapes: selected });
+    e.clipboardData.setData("text/plain", text);
+    if (e.type === "copy") this.copyPicture(text);
   };
+
+  /**
+   * Puts a PNG of the selection on the clipboard too (where the browser
+   * allows it), so a copy pastes as a picture into chats and documents. Our
+   * text goes with it: pasted back on a board, it's still shapes.
+   */
+  private copyPicture(text: string) {
+    if (typeof ClipboardItem === "undefined" || !navigator.clipboard?.write) return;
+    const png = this.exportFile("png").then((out) => {
+      if (!out) throw new Error("Nothing to copy");
+      return out.blob;
+    });
+    navigator.clipboard
+      .write([new ClipboardItem({ "text/plain": new Blob([text], { type: "text/plain" }), "image/png": png })])
+      .catch(() => {
+        // Refused (no permission, the page lost focus): the text copy stands.
+      });
+  }
 
   private onCut = (e: ClipboardEvent) => {
     if (this.readOnly) return;
@@ -1805,18 +1854,16 @@ export class Game {
     if (room === undefined || room === this.roomId || !ids.length) return this.pasteShapes(shapes);
     const moved = new Map<string, string>();
     let failure: string | null = null;
-    this.uploading += ids.length;
+    this.fetching += ids.length;
     this.emitUploads();
     for (const id of ids) {
       try {
         const blob = await fetchImage(room, id);
-        const stored = await uploadImage(this.roomId, blob);
-        moved.set(id, stored.id);
-        this.images.set(stored.id, { state: "ready", bitmap: await createImageBitmap(blob), blob, done: Promise.resolve() });
-      } catch (err) {
-        failure = err instanceof Error && err.message ? err.message : "An image couldn't be copied";
+        moved.set(id, this.queueUpload(blob, await createImageBitmap(blob)));
+      } catch {
+        failure = "An image couldn't be copied";
       } finally {
-        this.uploading--;
+        this.fetching--;
       }
     }
     this.emitUploads(failure);
@@ -1829,31 +1876,26 @@ export class Game {
   }
 
   /**
-   * Stores image files in the room, then places them side by side, centred
-   * on `at`, at their own size (in screen pixels, at 100%), shrunk to fit
-   * the view. One undo step; they end up selected.
+   * Places image files side by side, centred on `at`, at their own size (in
+   * screen pixels, at 100%), shrunk to fit the view, and queues them to be
+   * stored. Nothing waits on the network: they show (and sync) at once,
+   * offline too. One undo step; they end up selected.
    */
   private async addImages(files: File[], at: Point) {
     if (this.readOnly) return;
     const picked = files.slice(0, IMAGE_PASTE_MAX);
     let failure: string | null = files.length > picked.length ? `Only ${IMAGE_PASTE_MAX} images at a time` : null;
-    this.uploading += picked.length;
-    this.emitUploads();
     const added: { id: string; w: number; h: number }[] = [];
     for (const file of picked) {
       try {
         const { blob, bitmap } = await prepareImage(file);
-        const stored = await uploadImage(this.roomId, blob);
-        this.images.set(stored.id, { state: "ready", bitmap, blob, done: Promise.resolve() });
-        added.push({ id: stored.id, w: stored.width, h: stored.height });
-      } catch (err) {
-        failure = err instanceof Error && err.message ? err.message : "The image couldn't be added";
-      } finally {
-        this.uploading--;
+        added.push({ id: this.queueUpload(blob, bitmap), w: bitmap.width, h: bitmap.height });
+      } catch {
+        failure = "That image couldn't be read";
       }
     }
     this.emitUploads(failure);
-    if (!added.length) return;
+    if (!added.length || this.disposed) return;
 
     // A screenshot from a high-density screen is twice its on-screen size.
     const density = window.devicePixelRatio || 1;
@@ -1889,33 +1931,135 @@ export class Game {
     this.selectPasted(placed);
   }
 
-  /** Uploads in flight, and what went wrong with the last ones (if anything). */
+  /** A prepared picture: shown from memory at once, stored when the network lets us. Returns its new id. */
+  private queueUpload(blob: Blob, bitmap: ImageBitmap): string {
+    const imageId = crypto.randomUUID();
+    this.images.set(imageId, { state: "ready", bitmap, blob, tries: 0, done: Promise.resolve() });
+    this.uploads.push({ imageId, blob, tries: 0, nextAt: 0 });
+    this.emitSync();
+    void this.flushUploads();
+    return imageId;
+  }
+
+  /**
+   * Sends the oldest waiting upload, then the next. Offline, or after a
+   * failure that may pass (no answer, a server error, too many at once), it
+   * waits and tries again, sooner once the network is back. Refused (too big,
+   * not an image, no longer an editor): its shapes are taken away again.
+   */
+  private async flushUploads() {
+    const item = this.uploads[0];
+    if (this.uploadBusy || this.disposed || !item || Date.now() < item.nextAt) return;
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      this.emitUploads();
+      return;
+    }
+    this.uploadBusy = true;
+    let failure: string | null = null;
+    try {
+      await uploadImage(this.roomId, item.blob, item.imageId);
+      this.uploads = this.uploads.filter((u) => u !== item);
+      this.sendRaw({ type: "image-ready", roomId: this.roomId, imageId: item.imageId });
+    } catch (err) {
+      if (err instanceof UploadError && !err.retry) {
+        this.uploads = this.uploads.filter((u) => u !== item);
+        this.dropImage(item.imageId);
+        failure = err.message;
+      } else {
+        item.tries++;
+        const backoff = Math.min(UPLOAD_RETRY_MAX_MS, 1_000 * 2 ** item.tries);
+        item.nextAt = Date.now() + Math.max(backoff, err instanceof UploadError ? err.waitMs : 0);
+      }
+    } finally {
+      this.uploadBusy = false;
+    }
+    if (this.disposed) return;
+    this.emitUploads(failure);
+    this.emitSync();
+    if (this.uploads[0] && Date.now() >= this.uploads[0].nextAt) void this.flushUploads();
+  }
+
+  /** The network is back: waiting uploads go now. */
+  private onOnline = () => {
+    for (const item of this.uploads) item.nextAt = 0;
+    void this.flushUploads();
+  };
+
+  /**
+   * A picture the server refused: its shapes leave the board (for everyone)
+   * and the undo history, as if never added.
+   */
+  private dropImage(imageId: string) {
+    const uses = (p: Payload) => isImage(p.shape) && (p.shape as RectShape).imageId === imageId;
+    const gone = this.tempShapes.filter(uses);
+    if (!gone.length) return;
+    const ids = new Set(gone.map((p) => p.id));
+    this.tempShapes = this.tempShapes.filter((p) => !ids.has(p.id));
+    const kept = this.selection.selectedShapes.filter((p) => !ids.has(p.id));
+    if (kept.length !== this.selection.selectedShapes.length) {
+      this.selection.selectedShapes = kept;
+      if (!kept.length) this.selection.active = false;
+    }
+    const touches = (a: Action) => "payload" in a && !!a.payload && ids.has(a.payload.id);
+    const forget = (actions: Action[]): Action[] =>
+      actions.flatMap((a): Action[] => {
+        if (a.type !== "batch") return touches(a) ? [] : [a];
+        const left = a.actions.filter((x) => !touches(x));
+        return left.length ? [{ ...a, actions: left }] : [];
+      });
+    this.history = forget(this.history);
+    this.redoStack = forget(this.redoStack);
+    for (const id of ids) this.sendShapeMessage("erase", id);
+    this.images.delete(imageId);
+    this.render();
+  }
+
+  /**
+   * Uploads still to go (shown as "Adding…"), whether they're waiting for
+   * the browser to be back online, and what went wrong with the last one (if anything).
+   */
   private emitUploads(error: string | null = null) {
-    this.onRoomEvent?.({ type: "images", pending: this.uploading, error });
+    const pending = this.uploads.length + this.fetching;
+    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
+    this.onRoomEvent?.({ type: "images", pending, waiting: pending > 0 && offline, error });
   }
 
   /** The picture for an image id: loading it the first time it's asked for. */
   private imageEntry(id: string) {
     let entry = this.images.get(id);
     if (!entry) {
-      const e: { state: "loading" | "ready" | "error"; bitmap?: ImageBitmap; blob?: Blob; done: Promise<void> } = {
-        state: "loading",
-        done: Promise.resolve(),
-      };
-      e.done = fetchImage(this.roomId, id)
-        .then(async (blob) => {
-          e.bitmap = await createImageBitmap(blob);
-          e.blob = blob;
-          e.state = "ready";
-        })
-        .catch(() => {
-          e.state = "error";
-        })
-        .finally(() => this.render());
-      this.images.set(id, e);
-      entry = e;
+      entry = { state: "loading", tries: 0, done: Promise.resolve() };
+      this.images.set(id, entry);
+      this.fetchEntry(id, entry);
     }
     return entry;
+  }
+
+  /**
+   * Loads a picture into its entry. Not there yet (404: its upload is still
+   * on its way): waiting, and tried again later, or when "image-ready" says.
+   */
+  private fetchEntry(id: string, entry: ImageEntry) {
+    clearTimeout(entry.retry);
+    entry.retry = undefined;
+    entry.done = fetchImage(this.roomId, id)
+      .then(async (blob) => {
+        entry.bitmap = await createImageBitmap(blob);
+        entry.blob = blob;
+        entry.state = "ready";
+      })
+      .catch((err) => {
+        const status = statusOf(err);
+        if (status === 404 || status === null || status >= 500) {
+          entry.state = "waiting";
+          entry.tries++;
+          const wait = Math.min(IMAGE_WAIT_MAX_MS, 2_000 * 2 ** (entry.tries - 1));
+          if (!this.disposed) entry.retry = window.setTimeout(() => this.fetchEntry(id, entry), wait);
+        } else {
+          entry.state = "error";
+        }
+      })
+      .finally(() => !this.disposed && this.render());
   }
 
   /** Waits until the pictures among `shapes` are loaded (or have failed): for exports. */
@@ -1954,7 +2098,9 @@ export class Game {
       ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText(entry?.state === "loading" ? "Loading image…" : "Image unavailable", x + w / 2, y + h / 2);
+      const label =
+        entry?.state === "loading" ? "Loading image…" : entry?.state === "waiting" ? "Waiting for the image…" : "Image unavailable";
+      ctx.fillText(label, x + w / 2, y + h / 2);
     }
     ctx.restore();
   }
@@ -3229,15 +3375,19 @@ export class Game {
   private emitSync() {
     const now = Date.now();
     const stale = this.outbox.some((o) => !o.sentAt || now - o.sentAt >= RESEND_AFTER_MS);
-    const key = `${this.outbox.length}:${stale}:${this.resyncing}`;
+    const pending = this.unsaved;
+    const key = `${pending}:${stale}:${this.resyncing}`;
     if (key === this.lastSyncKey) return;
     this.lastSyncKey = key;
-    this.onRoomEvent?.({ type: "sync", pending: this.outbox.length, stale, resyncing: this.resyncing });
+    this.onRoomEvent?.({ type: "sync", pending, stale, resyncing: this.resyncing });
   }
 
-  /** Writes not yet confirmed: the page warns before closing while there are any. */
+  /**
+   * Writes not yet confirmed, and pictures not yet stored: the page warns
+   * before closing while there are any.
+   */
   public get unsaved(): number {
-    return this.outbox.length;
+    return this.outbox.length + this.uploads.length;
   }
   /** Whether a write of this shape is still waiting to be saved. */
   public unsavedShape(id: string): boolean {
@@ -3268,6 +3418,7 @@ export class Game {
 
     this.resyncing = true;
     this.flushOutbox(true);
+    this.onOnline();
     const start = Date.now();
     while (this.outbox.length && Date.now() - start < REJOIN_SETTLE_MS) {
       await new Promise((r) => setTimeout(r, 100));
@@ -5389,6 +5540,8 @@ export class Game {
     this.disposed = true;
     cancelAnimationFrame(this.frame);
     clearInterval(this.outboxTick);
+    window.removeEventListener("online", this.onOnline);
+    for (const entry of this.images.values()) clearTimeout(entry.retry);
     this.conn.onMessage = undefined;
     this.conn.onRejoin = undefined;
     this.canvas.removeEventListener("mousedown", this.onMouseDown);

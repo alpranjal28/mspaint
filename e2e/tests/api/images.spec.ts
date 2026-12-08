@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { connect, createRoom, req, signup, waitFor } from "../../lib/api";
 import { API_URL } from "../../lib/env";
-import { sql } from "../../lib/db";
+import { insertStoredShape, sql, storedShapes } from "../../lib/db";
 import { makePng } from "../../lib/png";
 
 /** Sends bytes as an image upload. */
@@ -137,4 +137,62 @@ test("images nobody uses are cleaned up after a day; used ones stay", async () =
   sql(`select purge_erased_shapes((now() - interval '24 hours')::timestamp(3))`);
   purge();
   expect(left()).toEqual([used, recent].sort());
+});
+
+test("images: a client-named upload (PUT) can be sent again safely", async () => {
+  const alice = await signup("alice");
+  const [room, other] = await Promise.all([createRoom(alice.token), createRoom(alice.token)]);
+  const id = crypto.randomUUID();
+  const put = async (roomId: number, bytes: Buffer, imageId: string = id) => {
+    const r = await fetch(`${API_URL}/room/${roomId}/images/${imageId}`, {
+      method: "PUT",
+      headers: { Authorization: alice.token, "content-type": "image/png" },
+      body: bytes,
+    });
+    return { status: r.status, body: await r.json().catch(() => null) };
+  };
+  const png = makePng(30, 20);
+
+  expect(await put(room.id, png)).toEqual({ status: 201, body: { id, mime: "image/png", width: 30, height: 20 } });
+  // The answer was lost, say: sending it again is no harm, and changes nothing.
+  expect(await put(room.id, makePng(50, 50))).toEqual({ status: 200, body: { id, mime: "image/png", width: 30, height: 20 } });
+  expect(Number(sql(`select count(*) from "Image" where id='${id}'`))).toBe(1);
+  expect((await download(room.id, id, alice.token)).bytes.equals(png)).toBe(true);
+  // Someone else's id can't be taken over, or read through another room.
+  expect(await put(other.id, png)).toEqual({ status: 409, body: { message: "That image id is taken" } });
+  expect((await put(room.id, png, "not-a-uuid")).status).toBe(400);
+  expect((await put(room.id, Buffer.from("hello"), crypto.randomUUID())).status).toBe(415);
+});
+
+test("a picture shape whose file never arrives is given up on after an hour", async () => {
+  const alice = await signup("alice");
+  const room = await createRoom(alice.token);
+  const landed = (await upload(room.id, alice.token, makePng(10, 10))).body.id as string;
+  const [late, early] = [crypto.randomUUID(), crypto.randomUUID()];
+  const shape = (id: string, imageId: string) => ({
+    id,
+    function: "draw",
+    shape: { type: "rect", kind: "image", imageId, x: 0, y: 0, width: 10, height: 10 },
+  });
+  // Old shapes: one whose upload never came, one whose did. And one just
+  // saved, its upload maybe still on the way.
+  insertStoredShape(room.id, shape("late", late));
+  insertStoredShape(room.id, shape("ok", landed));
+  sql(`update "Chat" set "createdAt" = now() - interval '2 hours' where "roomId"=${room.id}`);
+  insertStoredShape(room.id, shape("early", early));
+
+  await test.step("asked for, the missing file is gone for good (410), or not here yet (404)", async () => {
+    expect((await download(room.id, late, alice.token)).status).toBe(410);
+    expect((await download(room.id, early, alice.token)).status).toBe(404);
+    expect((await download(room.id, crypto.randomUUID(), alice.token)).status, "an id nothing uses").toBe(404);
+  });
+
+  await test.step("the hourly clean-up erases the shape that waited too long, and only it", async () => {
+    const run = () => Number(sql(`select erase_orphan_image_shapes((now() - interval '1 hour')::timestamp(3))`));
+    expect(run()).toBe(1);
+    expect(storedShapes(room.id).map((s) => s.id).sort()).toEqual(["early", "ok"]);
+    expect(run(), "nothing more on a second run").toBe(0);
+    // Erased like any shape: the day-old purge takes it, and its 410 stays.
+    expect((await download(room.id, late, alice.token)).status).toBe(410);
+  });
 });

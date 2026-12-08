@@ -289,23 +289,53 @@ export function markMentionsRead(roomId: number, commentIds?: string[]) {
 /** An image as stored: its id, and its size in pixels as the server read it. */
 export type StoredImage = { id: string; mime: string; width: number; height: number };
 
-/** Stores a picture in the room. Throws with the server's message (too big, not an image, viewer). */
-export async function uploadImage(roomId: number, file: Blob): Promise<StoredImage> {
+/**
+ * An upload that failed. `retry`: worth trying again (no answer, a server
+ * error, too many at once: after `waitMs`); otherwise the server refused it
+ * (too big, not an image, a viewer) and `message` says why.
+ */
+export class UploadError extends Error {
+  constructor(
+    message: string,
+    readonly retry: boolean,
+    readonly waitMs = 0
+  ) {
+    super(message);
+  }
+}
+
+/**
+ * Stores a picture in the room: as `imageId` (client-made, so re-sending is
+ * safe), or under a new id. Throws UploadError.
+ */
+export async function uploadImage(roomId: number, file: Blob, imageId?: string): Promise<StoredImage> {
   try {
     return await authedRequest<StoredImage>({
-      method: "POST",
-      url: `/room/${roomId}/images`,
+      method: imageId ? "PUT" : "POST",
+      url: `/room/${roomId}/images${imageId ? `/${imageId}` : ""}`,
       data: file,
       headers: { "Content-Type": file.type || "application/octet-stream" },
     });
   } catch (err) {
-    throw new Error(messageOf(err) ?? "The image couldn't be saved");
+    const status = statusOf(err);
+    const retryAfter = Number((err as { response?: { headers?: Record<string, string> } })?.response?.headers?.["retry-after"]);
+    const retry = status === null || status >= 500 || status === 429;
+    throw new UploadError(
+      messageOf(err) ?? "The image couldn't be saved",
+      retry,
+      status === 429 && Number.isFinite(retryAfter) ? retryAfter * 1000 : 0
+    );
   }
 }
 
-/** A room's picture, as a blob. Throws if it's gone or out of reach. */
+/** A room's picture, as a blob. Throws; statusOf() tells a 404 (not uploaded yet, or gone) apart. */
 export function fetchImage(roomId: number, imageId: string): Promise<Blob> {
   return authedRequest<Blob>({ method: "GET", url: `/room/${roomId}/images/${imageId}`, responseType: "blob" });
+}
+
+/** The HTTP status of a failed request, or null when there was no answer (offline). */
+export function statusOf(err: unknown): number | null {
+  return (err as { response?: { status?: number } })?.response?.status ?? null;
 }
 
 /** The API's `{ message }`, from a failed request, if it sent one. */

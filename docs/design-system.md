@@ -441,10 +441,14 @@ no bigger than 60% of the view. They arrive selected, with the Select tool.
 - A picture has no style: no outline, fill or label. The style panel hides
   while only pictures are selected, and double-click does nothing.
 - Resizing keeps its proportions.
-- While loading, or if it can't load, it shows as a dashed box with "Loading
-  image…" or "Image unavailable".
+- A picture shows at once for the person adding it, offline too. For others,
+  while loading, before its upload lands, or if it can't load, it shows as a
+  dashed box with "Loading image…", "Waiting for the image…" or "Image
+  unavailable". After an hour, one whose upload never came is unavailable,
+  and is cleared from the board within the next hour.
 - While uploading, a panel pill above the quick actions says "Adding the
-  image…" (with a spinner). Failures ("Images can be at most 3 MB", "Only
+  image…" (with a spinner); offline, "The image will be saved when you're
+  back online". A refused picture leaves the board. Failures ("Images can be at most 3 MB", "Only
   images can be dropped on the board", …) take its place in vermilion with
   white text, and go after 6s or on dismiss.
 - Viewers see pictures but can't add them.
@@ -568,7 +572,7 @@ active tool.
 | `Ctrl/⌘+Shift+Z`, `Ctrl/⌘+Y` | Redo |
 | `Ctrl/⌘+A` | Select all |
 | `Ctrl/⌘+D` | Duplicate |
-| `Ctrl/⌘+C` / `Ctrl/⌘+X` / `Ctrl/⌘+V` | Copy / cut / paste shapes: across rooms and tabs (pictures are copied into the room); a pasted image becomes a picture; other text pastes as text |
+| `Ctrl/⌘+C` / `Ctrl/⌘+X` / `Ctrl/⌘+V` | Copy / cut / paste shapes: across rooms and tabs (pictures are copied into the room); a copy also pastes into other apps as a PNG; a pasted image becomes a picture; other text pastes as text |
 | `Ctrl/⌘+G` / `Ctrl/⌘+Shift+G` | Group / ungroup the selection |
 | `Ctrl/⌘+]` / `Ctrl/⌘+[` | Bring selection to front / send to back |
 | `Ctrl/⌘+'` | Toggle snap to grid |
