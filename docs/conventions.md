@@ -641,10 +641,25 @@ clear message if web, the HTTP API or Postgres isn't up.
 ```sh
 pnpm dev:local                              # in another terminal
 npx playwright install chromium             # once per machine (run inside e2e/)
-pnpm test:e2e                               # everything, 3 workers, ~30s
+pnpm test:e2e                               # everything, 3 workers, ~2 min
 pnpm test:e2e tests/canvas/text.spec.ts     # one file; any Playwright flag works
 pnpm test:e2e --ui                          # watch and debug
 ```
+
+**CI** (`.github/workflows/ci.yml`) runs on every push to `main` and every
+pull request, in two jobs:
+
+- **Build and type-check:** the production build of everything but `docs`
+  (the servers have no `check-types` script; their `tsc` build checks them),
+  then `pnpm check-types`.
+- **End-to-end tests:** `pnpm dev:local` exactly as on a dev machine (it
+  makes its own `.env.dev`; `DATABASE_URL` is set for the compose
+  database), the pages warmed up, then `pnpm test:e2e` with `CI=true`: one
+  worker, one retry, about 5 minutes. On failure, the Playwright traces and
+  the stack's log are kept as the `e2e-report` artifact for a week.
+
+A new server env var a test relies on goes in the workflow too, as well as
+in `turbo.json`.
 
 - `tests/api/`: HTTP and WebSocket behaviour without a browser: tokens
   (`auth`), join approval and removal (`approval`), what an outsider

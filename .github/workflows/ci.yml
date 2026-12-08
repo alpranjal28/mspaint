@@ -1,0 +1,90 @@
+# Every push and pull request: the build and type checks, then the e2e
+# suite against the full local stack (pnpm dev:local), as on a dev machine.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A newer push to the same branch or PR replaces a run still going.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # The dev database from packages/db-config/compose.yml.
+  DATABASE_URL: postgresql://mspaint:mspaint@localhost:5434/mspaint
+
+jobs:
+  build:
+    name: Build and type-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4 # the version in package.json's packageManager
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      # Also how the servers are type-checked: their build is tsc.
+      - name: Production build
+        run: pnpm turbo run build --filter='!docs'
+        env:
+          NODE_ENV: production
+      - name: Type-check
+        run: pnpm check-types
+
+  e2e:
+    name: End-to-end tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install Chromium for Playwright
+        run: pnpm --filter e2e exec playwright install --with-deps chromium
+
+      # Creates .env.dev, starts Postgres, runs the migrations, then the web
+      # app, HTTP API and WS server in dev mode.
+      - name: Start the stack
+        run: |
+          nohup pnpm dev:local > stack.log 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf -o /dev/null http://localhost:3030/ && curl -sf -o /dev/null http://localhost:3000/signin; then
+              break
+            fi
+            sleep 2
+          done
+          curl -sf -o /dev/null http://localhost:3030/ || { echo "The HTTP API didn't start"; tail -100 stack.log; exit 1; }
+          # The dev server compiles each page on first visit: do it now, not
+          # inside a test's timeout.
+          for path in / /signin /signup /rooms /room/1; do
+            curl -s -o /dev/null --max-time 180 "http://localhost:3000$path" || true
+          done
+
+      - name: Run the e2e suite
+        run: pnpm test:e2e
+        env:
+          CI: "true"
+
+      - name: Keep the report and the stack's log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-report
+          path: |
+            e2e/playwright-report/
+            e2e/test-results/
+            stack.log
+          retention-days: 7
