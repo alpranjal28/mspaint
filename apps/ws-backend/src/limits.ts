@@ -35,3 +35,52 @@ export const newWriteBucket = () => new Bucket(1000, 50);
 
 /** Ids from clients (shapes, comments, frames, images): at most this long. */
 export const ID_MAX = 100;
+
+// --- New connections per IP: only stops floods ---
+// A rate, not a cap on open sockets: a reload, a reconnect or another tab is
+// a new connection, and a classroom or office shares one IP. Each account is
+// separately held to MAX_CONNECTIONS_PER_USER open at once.
+export const CONNECTS_PER_IP_PER_MINUTE = 60;
+
+const connects = new Map<string, { count: number; resetAt: number }>();
+setInterval(() => {
+  const now = Date.now();
+  for (const [ip, c] of connects) if (c.resetAt <= now) connects.delete(ip);
+}, 60_000).unref();
+
+/** This machine. */
+const isLoopback = (ip: string) => ip === "::1" || ip === "::ffff:127.0.0.1" || ip.startsWith("127.");
+
+/**
+ * Counts a new connection from `ip`; false once it's over the limit.
+ * Outside production, this machine is exempt: a dev's browsers, the e2e
+ * suite and the load test all connect from it.
+ */
+export function allowConnect(ip: string): boolean {
+  if (process.env.NODE_ENV !== "production" && isLoopback(ip)) return true;
+  const now = Date.now();
+  let c = connects.get(ip);
+  if (!c || c.resetAt <= now) {
+    c = { count: 0, resetAt: now + 60_000 };
+    connects.set(ip, c);
+  }
+  return ++c.count <= CONNECTS_PER_IP_PER_MINUTE;
+}
+
+/**
+ * The client's IP, as the HTTP API's `req.ip` reads it: TRUST_PROXY is a hop
+ * count ("1": Caddy), "true" (the first address in X-Forwarded-For), or
+ * unset/"false" (the socket's own address). Address lists aren't supported
+ * here: they count as unset.
+ */
+export function clientIp(remote: string | undefined, forwarded: string | null | undefined, trust = process.env.TRUST_PROXY?.trim()) {
+  const socket = remote ?? "unknown";
+  const hops = (forwarded ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+  if (trust === "true") return hops[0] ?? socket;
+  if (trust && /^\d+$/.test(trust)) {
+    // Nearest first: the socket, then X-Forwarded-For from the right.
+    const chain = [socket, ...hops.reverse()];
+    return chain[Math.min(Number(trust), chain.length - 1)]!;
+  }
+  return socket;
+}

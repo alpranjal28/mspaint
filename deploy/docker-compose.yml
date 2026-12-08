@@ -21,10 +21,14 @@ x-app: &app
 
 x-db-url: &db-url postgresql://mspaint:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/mspaint
 
+# Memory caps (mem_limit): a flooded or leaking service is restarted on its
+# own instead of starving the rest, Postgres above all. They add up to about
+# 3.5 GB of the VM's 12, so normal use never comes near them.
 services:
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped
+    mem_limit: 1g
     environment:
       POSTGRES_USER: mspaint
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -44,6 +48,7 @@ services:
     build: { <<: *build, target: migrate }
     image: mspaint/migrate
     restart: "no"
+    mem_limit: 512m
     environment:
       DATABASE_URL: *db-url
     depends_on:
@@ -53,6 +58,7 @@ services:
     <<: *app
     build: { <<: *build, target: http }
     image: mspaint/http
+    mem_limit: 512m
     environment:
       NODE_ENV: production
       DATABASE_URL: *db-url
@@ -67,10 +73,15 @@ services:
     <<: *app
     build: { <<: *build, target: ws }
     image: mspaint/ws
+    mem_limit: 512m
     environment:
       NODE_ENV: production
       DATABASE_URL: *db-url
       JWT_SECRET: ${JWT_SECRET}
+      # Caddy is one hop: the client's IP (for the per-IP connection limit)
+      # is the last X-Forwarded-For entry. Without it, every visitor would
+      # look like Caddy and share one limit.
+      TRUST_PROXY: "1"
     depends_on:
       migrate: { condition: service_completed_successfully }
 
@@ -78,11 +89,13 @@ services:
     <<: *app
     build: { <<: *build, target: web }
     image: mspaint/web
+    mem_limit: 1g
     depends_on: [http, ws]
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    mem_limit: 256m
     ports:
       - "80:80"
       - "443:443"

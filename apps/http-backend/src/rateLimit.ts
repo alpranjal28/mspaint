@@ -71,6 +71,21 @@ export function rateLimit(limiter: Limiter, key: (req: Request) => string, what?
 /** The client's IP. Behind a proxy this needs `trust proxy` (see TRUST_PROXY). */
 export const byIp = (req: Request) => `ip:${req.ip ?? "unknown"}`;
 
+/** This machine. */
+export const isLoopback = (ip: string | undefined) =>
+  ip === "::1" || ip === "::ffff:127.0.0.1" || !!ip?.startsWith("127.");
+
+/**
+ * Middleware: the per-IP limit on every request. Outside production, this
+ * machine is exempt: a dev's browsers, and the e2e suite's, all share it.
+ */
+export function perIpLimit(limiter: Limiter) {
+  const limit = rateLimit(limiter, byIp, "requests");
+  const production = process.env.NODE_ENV === "production";
+  return (req: Request, res: Response, next: NextFunction) =>
+    !production && isLoopback(req.ip) ? next() : limit(req, res, next);
+}
+
 /**
  * Parses TRUST_PROXY for Express's "trust proxy" setting: a hop count
  * ("1"), "true"/"false", or a list of addresses/subnets ("loopback, 10.0.0.0/8").

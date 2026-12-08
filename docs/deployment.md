@@ -32,9 +32,15 @@ switch back, set the `ws` target's `CMD` to `["node", "dist/index.js"]`.
 | `deploy/backup.sh` | Nightly `pg_dump`, keeps 14 days |
 
 The compose file sets the rest: `NODE_ENV=production`,
-`CORS_ORIGINS=https://DOMAIN`, `TRUST_PROXY=1` (Caddy is one hop; it
-overwrites any client-sent `X-Forwarded-For`), and the web app's API and
-WebSocket URLs, which are baked in at build time from `DOMAIN`.
+`CORS_ORIGINS=https://DOMAIN`, `TRUST_PROXY=1` on both `http` and `ws`
+(Caddy is one hop; it overwrites any client-sent `X-Forwarded-For`; the
+per-IP limits need it), and the web app's API and WebSocket URLs, which are
+baked in at build time from `DOMAIN`.
+
+Each container has a memory cap (`mem_limit`): Postgres and web 1 GB, the
+API, the live server and migrate 512 MB, Caddy 256 MB, about 3.5 GB in all.
+A container that goes past its cap is restarted on its own instead of
+starving the rest. `docker stats` shows how close each is.
 
 ## Server: Oracle Cloud Always Free
 

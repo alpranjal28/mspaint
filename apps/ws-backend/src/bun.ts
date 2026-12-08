@@ -6,6 +6,7 @@
 //   (`idleTimeout`), in place of heartbeat.ts;
 // - TypeScript runs as is: no build step.
 import type { ServerWebSocket } from "bun";
+import { allowConnect, clientIp } from "./limits.js";
 import { startMembershipSync } from "./membership.js";
 import { openSession, type Session } from "./session.js";
 import { setPublisher, topic, type Sock } from "./socket.js";
@@ -44,6 +45,11 @@ const server = Bun.serve({
   port: PORT,
   hostname: "0.0.0.0",
   fetch(req, server) {
+    // Floods of new connections from one IP are refused before the upgrade.
+    const ip = clientIp(server.requestIP(req)?.address, req.headers.get("x-forwarded-for"));
+    if (!allowConnect(ip)) {
+      return new Response("Too many connections", { status: 429, headers: { "Retry-After": "60" } });
+    }
     const url = new URL(req.url);
     // The token is checked once open, as on Node: a refusal is a close the
     // client can see (1008 for too many connections), not a failed upgrade.

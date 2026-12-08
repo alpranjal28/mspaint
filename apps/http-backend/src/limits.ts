@@ -15,4 +15,9 @@ export const limits = {
   joinUser: new Limiter(20, 15 * MIN),
   /** Images added by one user (a paste of several counts each). */
   uploadUser: new Limiter(60, 15 * MIN),
+  /**
+   * Every request from one IP: only stops floods. A busy board makes a few
+   * dozen a minute, and a classroom or office shares one IP, so it's high.
+   */
+  requestsIp: new Limiter(600, MIN),
 };

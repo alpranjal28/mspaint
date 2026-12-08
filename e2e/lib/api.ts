@@ -58,9 +58,16 @@ export function decodeJwt(token: string): any {
 /** A live WebSocket connection that records every message it receives. */
 export type Live = { ws: WebSocket; inbox: any[]; closeCode: number | null; send: (msg: unknown) => void };
 
-export function connect(token: string): Promise<Live> {
+/**
+ * `ip` claims that client IP (X-Forwarded-For, which the dev server trusts),
+ * for per-IP limits; without it the connection comes from this machine,
+ * which outside production no per-IP limit counts.
+ */
+export function connect(token: string, ip?: string): Promise<Live> {
   return new Promise((resolve, reject) => {
-    const ws = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token)}`);
+    const url = `${WS_URL}?token=${encodeURIComponent(token)}`;
+    // Node's WebSocket takes headers as a second argument; the DOM types don't know it.
+    const ws = ip ? new WebSocket(url, { headers: { "x-forwarded-for": ip } } as any) : new WebSocket(url);
     const live: Live = { ws, inbox: [], closeCode: null, send: (m) => ws.send(typeof m === "string" ? m : JSON.stringify(m)) };
     ws.onmessage = (e) => live.inbox.push(JSON.parse(String(e.data)));
     ws.onclose = (e) => (live.closeCode = e.code);

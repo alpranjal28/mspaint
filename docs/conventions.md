@@ -440,6 +440,17 @@ minutes."
 | `POST /refresh-token` | 60 per 15 min | IP |
 | `POST /room/join` | 20 per 15 min | user |
 | `POST` / `PUT /room/:roomId/images…` | 60 per 15 min | user |
+| **Every request** (`perIpLimit`, before body parsing) | 600 per minute | IP |
+| **New WebSocket connections** (`allowConnect` in the WS server, before the upgrade) | 60 per minute (refused with `429`) | IP |
+
+The last two only stop floods. They're high on purpose: one IP is often
+many people (a household, an office, a classroom), and two browsers testing
+together, reloads and reconnects come nowhere near them. A busy board makes a
+few dozen requests a minute. Per-user limits stay the real guard; each
+account may also hold at most 20 open sockets. Outside production, this
+machine (loopback) is exempt from both, since every local browser, the e2e
+suite and the load test share it; `ip-limits.spec.ts` claims client IPs with
+`X-Forwarded-For` (`req(…, ip)`, `connect(token, ip)`) to test them.
 
 - Counters are **in memory, per process**: a restart clears them and two
   instances don't share them. Move them to Redis or Postgres before running
@@ -447,7 +458,10 @@ minutes."
 - The client IP is `req.ip`. Behind a reverse proxy, set `TRUST_PROXY` to the
   number of proxy hops (e.g. `1`) so `X-Forwarded-For` is used. Without a
   proxy, leave it unset: otherwise clients pick their own IP and dodge the
-  per-IP limits.
+  per-IP limits. The WS server reads `TRUST_PROXY` the same way
+  (`clientIp()` in its `limits.ts`): a hop count, `true` or unset, but not an
+  address list. Set it on **both** servers: a WS server behind Caddy without
+  it sees every visitor as Caddy, and they all share one limit.
 
 ## WebSocket protocol (`apps/ws-backend`)
 
@@ -498,6 +512,8 @@ copy its `dist` to `.bench/baseline`.
 - **Limits:**
   - A frame over **1 MB** closes the socket with code 1009.
   - At most **20** open sockets per user; extra ones close with 1008.
+  - At most **60 new connections a minute per IP**, refused with `429`
+    before the upgrade (see [Rate limits](#rate-limits)).
   - Per socket, messages are token buckets and the extra ones are dropped
     silently, never queued:
     - all messages: a burst of 5000, refilled at 2000/s (dragging a big

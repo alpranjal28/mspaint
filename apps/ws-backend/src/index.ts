@@ -3,6 +3,7 @@
 import WebSocket, { WebSocketServer } from "ws";
 import { IncomingMessage } from "http";
 import { alive, startHeartbeat } from "./heartbeat.js";
+import { allowConnect, clientIp } from "./limits.js";
 import { startMembershipSync } from "./membership.js";
 import { sendEach } from "./rooms.js";
 import { openSession } from "./session.js";
@@ -34,6 +35,13 @@ const wss = new WebSocketServer({
   port: PORT,
   host: "0.0.0.0",
   maxPayload: 1024 * 1024,
+  // Floods of new connections from one IP are refused before the upgrade.
+  verifyClient: ({ req }, done) => {
+    const xff = req.headers["x-forwarded-for"];
+    const ip = clientIp(req.socket.remoteAddress, Array.isArray(xff) ? xff.join(",") : xff);
+    if (allowConnect(ip)) done(true);
+    else done(false, 429, "Too many connections");
+  },
 });
 console.log("ws server (node) on port", PORT);
 

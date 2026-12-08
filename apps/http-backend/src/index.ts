@@ -1,7 +1,8 @@
 import express from "express";
 import cookieParser from "cookie-parser";
 import cors from "cors";
-import { trustProxySetting } from "./rateLimit.js";
+import { limits } from "./limits.js";
+import { perIpLimit, trustProxySetting } from "./rateLimit.js";
 import { startPurge } from "./purge.js";
 import { auth } from "./routes/auth.js";
 import { comments } from "./routes/comments.js";
@@ -23,8 +24,11 @@ const allowedOrigins = (process.env.CORS_ORIGINS ?? "http://localhost:3000,http:
   .map((o) => o.trim())
   .filter(Boolean);
 
-app.use(express.json());
+// CORS first, so a browser can read a 429; then the flood limit, before any
+// real work (the body isn't even parsed yet).
 app.use(cors({ origin: allowedOrigins, credentials: true }));
+app.use(perIpLimit(limits.requestsIp));
+app.use(express.json());
 app.use(cookieParser());
 
 app.get("/", (_req, res) => {
