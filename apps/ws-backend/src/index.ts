@@ -77,6 +77,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     connId: randomUUID(),
     username: "Someone",
     viewports: new Map<number, Viewport>(),
+    follows: new Map<number, string>(),
     roles: new Map<number, Role>(),
     lastLaserAt: 0,
     messages: newMessageBucket(),

@@ -13,6 +13,8 @@ export type Connection = {
   username: string;
   /** The last view this connection reported, per room (for following). */
   viewports: Map<number, Viewport>;
+  /** Per room: whose view this connection follows (their connId), if anyone's. */
+  follows: Map<number, string>;
   /** Per room: may this connection draw? Viewers' writes are dropped. */
   roles: Map<number, Role>;
   lastLaserAt: number;
@@ -96,6 +98,43 @@ export function sendAudience(roomId: number) {
   send(p.ws, { type: "audience", roomId, following: following.sort(byName), away: away.sort(byName) });
 }
 
+// --- Following someone's view: told to them ("followers") ---
+
+/** The connection in the room with this connId, if it's there. */
+function inRoom(roomId: number, connId: string) {
+  for (const ws of roomMap.get(roomId) ?? []) {
+    if (userMap.get(ws)?.connId === connId) return ws;
+  }
+  return undefined;
+}
+
+/** Tells `leader` (a connId) who in the room follows their view, by name. */
+export function sendFollowers(roomId: number, leader: string) {
+  const ws = inRoom(roomId, leader);
+  if (!ws) return;
+  const users: { connId: string; username: string }[] = [];
+  for (const other of roomMap.get(roomId) ?? []) {
+    const u = userMap.get(other);
+    if (u && other !== ws && u.follows.get(roomId) === leader) users.push({ connId: u.connId, username: u.username });
+  }
+  users.sort((a, b) => a.username.localeCompare(b.username));
+  send(ws, { type: "followers", roomId, users });
+}
+
+/** `ws` now follows `leader` in the room (null: nobody). Tells those it changes for. */
+export function setFollows(ws: WebSocket, roomId: number, leader: string | null) {
+  const u = userMap.get(ws);
+  if (!u) return;
+  const before = u.follows.get(roomId) ?? null;
+  // Only someone else who's in the room; anyone else counts as nobody.
+  if (leader !== null && (leader === u.connId || !inRoom(roomId, leader))) leader = null;
+  if (before === leader) return;
+  if (leader === null) u.follows.delete(roomId);
+  else u.follows.set(roomId, leader);
+  if (before) sendFollowers(roomId, before);
+  if (leader) sendFollowers(roomId, leader);
+}
+
 /** Tells everyone in the room who's presenting now. */
 export function announcePresenter(roomId: number) {
   roomMap.get(roomId)?.forEach((client) => send(client, presenterFor(roomId, client)));
@@ -151,6 +190,13 @@ export function announceLeave(ws: WebSocket, roomId: number) {
   relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });
   relayToRoom(roomId, ws, { type: "presence-leave", connId: user.connId });
   user.viewports.delete(roomId);
+  // Whoever it followed has one fewer; those following it stop (their
+  // clients do too, on presence-leave).
+  setFollows(ws, roomId, null);
+  roomMap.get(roomId)?.forEach((other) => {
+    const o = userMap.get(other);
+    if (o?.follows.get(roomId) === user.connId) o.follows.delete(roomId);
+  });
   // Gone while presenting: the presentation ends for everyone.
   const p = presenters.get(roomId);
   if (p?.ws === ws) {

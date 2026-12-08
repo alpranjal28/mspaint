@@ -299,6 +299,11 @@ a one-line hint), Present (when the room has frames), Live.
 - Following stops on Stop, `Esc`, clicking them again, any view change of
   your own (wheel, Hand, pinch, zoom buttons, Fit, Re-center), or when they
   leave.
+- **Who follows you.** Left of the avatars, a slate-panel pill with an Eye
+  icon and the count, no words (the tooltip and label say "N following
+  you"). Clicking it opens a panel below listing them by name, like the
+  presenter's audience list. `Esc` or a click elsewhere closes it. It hides
+  while nobody follows you.
 
 ### View only
 

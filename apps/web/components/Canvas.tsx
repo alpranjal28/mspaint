@@ -43,7 +43,7 @@ import { LockButton, ToolButton, ToolGroup } from "./canvas/Toolbar";
 import { ExportChooser } from "./canvas/ExportChooser";
 import { type Audience, PresentBar, type PresentState } from "./canvas/PresentBar";
 import { ActionButton, Divider, ZoomControls } from "./canvas/controls";
-import { PresenceList, type PresenceUser } from "./canvas/PresenceList";
+import { PresenceList, type Follower, type PresenceUser } from "./canvas/PresenceList";
 import { PANEL, TOOLBAR } from "./canvas/styles";
 import { changes, ConnectionBanner, type SyncState } from "./canvas/ConnectionBanner";
 
@@ -84,6 +84,7 @@ export default function Canvas({
   const [zoomPercent, setZoomPercent] = useState(100);
   const [presence, setPresence] = useState<PresenceUser[]>([]);
   const [following, setFollowing] = useState<string | null>(null);
+  const [followers, setFollowers] = useState<Follower[]>([]);
   const [link, setLink] = useState<LinkState>(conn.state);
   const [sync, setSync] = useState<SyncState>({ pending: 0, stale: false, resyncing: false });
   // Leaving with unsaved changes takes a second click.
@@ -407,6 +408,7 @@ export default function Canvas({
           } else if (event.type === "presence") {
             setPresence(event.users as PresenceUser[]);
             setFollowing((event.following as string | null) ?? null);
+            setFollowers((event.followers as Follower[] | undefined) ?? []);
           } else if (event.type === "zoom") {
             setZoomPercent(event.percent as number);
           } else if (event.type === "sync") {
@@ -605,7 +607,7 @@ export default function Canvas({
 
       {/* Who's here: top right (below the toolbar on smaller screens) */}
       <div className={`fixed right-3 top-[4.75rem] z-20 transition-opacity duration-200 select-none sm:right-6 sm:top-24 xl:top-7 ${fade}`}>
-        <PresenceList users={presence} following={following} onFollow={(id) => game?.follow(id)} />
+        <PresenceList users={presence} following={following} followers={followers} onFollow={(id) => game?.follow(id)} />
       </div>
 
       {/* Following someone: their colour around the screen, and a way out */}

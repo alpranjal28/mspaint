@@ -7,13 +7,14 @@ import {
   relayToRoom,
   send,
   sendAudience,
+  setFollows,
   type Client,
 } from "./rooms.js";
 
 // Messages relayed to the room as they come, never stored.
 
 /** The message types handleRelayed() takes. */
-export const RELAYED = new Set(["cursor", "cursor-leave", "presence-request", "viewport", "present", "image-ready", "laser", "watching"]);
+export const RELAYED = new Set(["cursor", "cursor-leave", "presence-request", "viewport", "present", "image-ready", "laser", "watching", "follow"]);
 
 export function handleRelayed({ ws, connection, userId }: Client, parsedData: any) {
   // --- Live cursors: relayed only, never stored ---
@@ -106,6 +107,18 @@ export function handleRelayed({ ws, connection, userId }: Client, parsedData: an
     if (!p || p.ws === ws || p.audience.get(ws) === parsedData.on) return;
     p.audience.set(ws, parsedData.on);
     sendAudience(roomId);
+    return;
+  }
+
+  // --- Following someone's view: told to them, so they know ---
+  // `connId`: whose view we follow now; null stops. Only someone else in
+  // the room; anything else counts as null.
+  if (parsedData.type === "follow") {
+    const roomId = Number(parsedData.roomId);
+    if (!connection.rooms.has(roomId)) return;
+    const leader = parsedData.connId;
+    if (leader !== null && (typeof leader !== "string" || !leader || leader.length > ID_MAX)) return;
+    setFollows(ws, roomId, leader);
     return;
   }
 

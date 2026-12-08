@@ -236,6 +236,8 @@ export class Game {
   private userColors = new Map<string, string>();
   /** The connection whose view this one copies, if any. */
   private following: string | null = null;
+  /** Who follows our view (from the server, by name). */
+  private followers: { connId: string; username: string }[] = [];
   private lastViewportKey = "";
   private lastViewportSent = 0;
   private viewportTimer?: number;
@@ -385,6 +387,7 @@ export class Game {
         color: p.color,
       })),
       following: this.following,
+      followers: this.followers,
     });
   }
 
@@ -401,7 +404,10 @@ export class Game {
 
   /** Copies someone's view, then keeps copying it; null stops. */
   public follow(connId: string | null): void {
-    this.following = connId && this.peers.has(connId) ? connId : null;
+    const next = connId && this.peers.has(connId) ? connId : null;
+    // They see who follows them: say so when it changes.
+    if (next !== this.following) this.sendRaw({ type: "follow", roomId: this.roomId, connId: next });
+    this.following = next;
     const v = this.following ? this.peers.get(this.following)?.viewport : null;
     if (v) this.showView(v);
     this.emitPresence();
@@ -410,8 +416,7 @@ export class Game {
   /** The user moved the view themselves: following ends. */
   private stopFollowing() {
     if (!this.following) return;
-    this.following = null;
-    this.emitPresence();
+    this.follow(null);
   }
 
   /**
@@ -474,6 +479,10 @@ export class Game {
         if (this.presenting && !this.watching) {
           this.onRoomEvent?.({ type: "audience", following: data.following ?? [], away: data.away ?? [] });
         }
+      } else if (data.type === "followers" && Array.isArray(data.users)) {
+        // Who follows our view now.
+        this.followers = data.users;
+        this.emitPresence();
       } else if (data.type === "image-ready" && typeof data.imageId === "string") {
         // Someone's upload landed: show it if we were waiting for it.
         this.images.arrived(data.imageId);
@@ -2803,7 +2812,9 @@ export class Game {
     this.lastWatchingSent = "";
     this.peers.clear();
     this.cursors.clear();
+    // Nobody follows the new connection yet; they follow again by choice.
     this.following = null;
+    this.followers = [];
     this.emitPresence();
     // A presentation: ours ended with the old connection, so start it
     // again; one we followed is resent with the presence, if it's still on.

@@ -5,7 +5,8 @@ import { gotoCanvas, newCanvas, signInContext, trackErrors } from "../../lib/can
 const zoomShown = async (page: Page) =>
   Number((await page.locator("[role=group][aria-label=Zoom] button[aria-label*='%']:visible").first().textContent())!.replace("%", ""));
 const following = (page: Page) => page.getByRole("status").filter({ hasText: "Following" });
-const people = (page: Page) => page.locator("[role=group][aria-label='People in this room'] button");
+const people = (page: Page) => page.locator("[role=group][aria-label='People in this room'] button[aria-label*='ollow ']");
+const followers = (page: Page) => page.getByRole("button", { name: /^Followers:/ });
 
 test("presence: who's here, and following someone's view", async ({ page, browser }) => {
   const errors = trackErrors(page);
@@ -61,9 +62,23 @@ test("presence: who's here, and following someone's view", async ({ page, browse
     await expect(page.getByRole("button", { name: "Stop following Bob" })).toHaveAttribute("aria-pressed", "true");
   });
 
+  await test.step("Bob sees he's followed, and by whom", async () => {
+    await expect(followers(bobPage)).toHaveAccessibleName("Followers: 1 following you");
+    await expect(followers(bobPage)).toBeVisible();
+    await expect(followers(page)).toHaveCount(0); // nobody follows Alice
+    await followers(bobPage).click();
+    const list = bobPage.getByRole("dialog", { name: "Followers" });
+    await expect(list).toContainText("1 person following you");
+    await expect(list.getByRole("listitem")).toHaveText([alice.username]);
+    await bobPage.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+    await expect(followers(bobPage)).toBeFocused();
+  });
+
   await test.step("moving the view yourself stops following", async () => {
     await page.keyboard.press("-");
     await expect(following(page)).toHaveCount(0);
+    await expect(followers(bobPage)).toHaveCount(0); // Bob hears it stopped
     await bobPage.keyboard.press("Shift+Digit0");
     await sleep(500);
     expect(await zoomShown(page)).toBe(150); // didn't follow Bob back to 100%
@@ -116,6 +131,9 @@ test("following keeps their zoom on any screen size, and two people can follow e
   await test.step("following each other settles on one view instead of zooming out", async () => {
     await carolPage.getByRole("button", { name: `Follow ${alice.username}` }).click();
     await expect(following(carolPage)).toBeVisible();
+    // Each is followed by the other.
+    await expect(followers(page)).toHaveAccessibleName("Followers: 1 following you");
+    await expect(followers(carolPage)).toHaveAccessibleName("Followers: 1 following you");
     await sleep(2_000); // several rounds of views sent back and forth
     expect(await zoomShown(page)).toBe(150);
     expect(await zoomShown(carolPage)).toBe(150);
