@@ -14,6 +14,12 @@ interface RectProps {
   width: number; // may be negative on old data: use normalized bounds
   height: number;
   kind?: RectKind;
+  /**
+   * Text inside the shape: centred, wrapped to the shape and shrunk to fit.
+   * It lives in the shape, so it moves, resizes and syncs with it. Old
+   * clients ignore it.
+   */
+  label?: string;
 }
 interface EllipseProps {
   type: "ellipse";
@@ -21,6 +27,10 @@ interface EllipseProps {
   y: number;
   rx: number;
   ry: number;
+  /**
+   * Text inside the shape (see RectProps.label).
+   */
+  label?: string;
 }
 interface LineProps {
   type: "line";

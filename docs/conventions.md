@@ -143,9 +143,17 @@ version.
   - Rounded rectangle, diamond and triangle are `rect` with
     `kind: "rounded" | "diamond" | "triangle"`. They share move, resize and
     sync code, and old clients draw a plain rectangle.
+  - Labels are `label?: string` on `rect` and `ellipse`, not a separate text
+    shape, so they move, resize, undo and sync with the shape for free. Old
+    clients just don't draw them. `labelBox()` is the area inside each
+    outline; `labelLayout()` wraps to it and shrinks the font from
+    `LABEL_SIZE` (20) to `LABEL_MIN_SIZE` (10) to fit. Clicking the words of
+    an outline shape picks it (`labelHit()` in `isPointInShape`).
 - Old rects can have a negative `width` or `height`. Read rect geometry through
   `normRect()`. New shapes are stored normalized.
 - Never rename or remove a field that is already stored.
+- Export (`exportPng()`) draws with `drawShape()` pointed at an offscreen
+  canvas, so anything new that `drawShape()` draws is exported too.
 - A move or restyle rewrites the stored row in place (debounced `updateMany`
   by shape id). It must copy **all** style fields, otherwise other viewers lose
   the style.

@@ -18,6 +18,7 @@ import {
   WandSparkles,
   Redo2,
   BringToFront,
+  Download,
   SendToBack,
   Square,
   SquareRoundCorner,
@@ -419,6 +420,24 @@ export default function Canvas({
     game?.setToolLock(toolLocked);
   }, [game, toolLocked]);
 
+  // The shortcut handler below is registered once, so it reads game from here.
+  const gameRef = useRef<Game | undefined>(undefined);
+  useEffect(() => {
+    gameRef.current = game;
+  }, [game]);
+
+  /** Downloads the selection, or the whole board, as a PNG. */
+  const exportImage = async () => {
+    const blob = await gameRef.current?.exportPng();
+    if (!blob) return; // empty board
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `draw-app-room-${roomId}.png`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
   const toggleGrid = () =>
     setGridSnap((on) => {
       localStorage.setItem("mspaint:grid-snap", on ? "0" : "1");
@@ -437,6 +456,11 @@ export default function Canvas({
       if ((e.ctrlKey || e.metaKey) && e.key === "'") {
         e.preventDefault();
         toggleGrid();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        exportImage();
         return;
       }
       if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -622,6 +646,12 @@ export default function Canvas({
             pressed={gridSnap}
           />
           <ActionButton onClick={() => game?.recenterCanvas()} label="Re-center" icon={LocateFixed} />
+          <ActionButton
+            onClick={exportImage}
+            label="Export"
+            title="Download as PNG: the selection, or everything (Ctrl+Shift+E)"
+            icon={Download}
+          />
           <Divider />
           <span className="flex items-center gap-2 px-3 text-xs font-medium text-white/60" title="Live connection">
             <span className={`h-2 w-2 rounded-full ${socket.readyState === WebSocket.OPEN ? "bg-mint" : "bg-vermilion"}`} />

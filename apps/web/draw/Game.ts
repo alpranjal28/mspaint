@@ -43,6 +43,17 @@ interface SelectionState {
 const TEXT_LINE_HEIGHT = 1.25;
 const TEXT_DEFAULT_SIZE = 24; // screen px; stored in world units (÷ zoom)
 const TEXT_MIN_SIZE = 4;
+// Labels inside shapes: this size in world units, shrinking to fit.
+const LABEL_SIZE = 20;
+const LABEL_MIN_SIZE = 10;
+const LABEL_PAD = 8;
+type Box = { x: number; y: number; w: number; h: number };
+type Labelled = { label?: string };
+const canHaveLabel = (s: Shapes) => s.type === "rect" || s.type === "ellipse";
+// Export: margin around the drawing, pixel density, and a size cap.
+const EXPORT_PADDING = 32;
+const EXPORT_SCALE = 2;
+const EXPORT_MAX_PX = 8192;
 
 interface TextEditor {
   el: HTMLTextAreaElement;
@@ -52,6 +63,8 @@ interface TextEditor {
   color: string;
   /** Set when editing an existing shape; it is hidden on canvas meanwhile. */
   shapeId?: string;
+  /** Set when editing the label of this rect/ellipse instead of a text shape. */
+  labelOf?: string;
   before?: Shapes;
 }
 
@@ -1303,10 +1316,13 @@ export class Game {
 
       case Tools.Text: {
         // Clicking existing text edits it; anywhere else starts new text.
+        // Inside a shape, label it.
         const hit = this.findTextAt(pos);
+        const container = hit ? undefined : this.findLabelTarget(pos);
         if (hit?.shape.type === "text") {
           this.openTextEditor(hit.shape.x, hit.shape.y, hit);
-        } else this.openTextEditorAt(pos);
+        } else if (container) this.openLabelEditor(container);
+        else this.openTextEditorAt(pos);
         break;
       }
 
@@ -2209,6 +2225,10 @@ export class Game {
           if (opts.fill !== false) this.fillShape(tempShape, opts.color);
           this.traceShape(shape);
           this.ctx.stroke();
+          // Not in the selection halo, and not while the textarea shows it.
+          if (opts.fill !== false && tempShape.id !== this.editor?.labelOf) {
+            this.drawLabel(shape, this.styleOf(tempShape).fill !== "none");
+          }
           break;
         case "line":
           this.ctx.beginPath();
@@ -2710,9 +2730,14 @@ export class Game {
     } else if (e.key === "Enter" && !mod) {
       const [only, ...rest] = this.selection.selectedShapes;
       if (this.selectedTool !== Tools.Interact || rest.length) return;
-      if (only?.shape.type !== "text") return;
-      e.preventDefault();
-      this.openTextEditor(only.shape.x, only.shape.y, only);
+      if (!only) return;
+      if (only.shape.type === "text") {
+        e.preventDefault();
+        this.openTextEditor(only.shape.x, only.shape.y, only);
+      } else if (canHaveLabel(only.shape)) {
+        e.preventDefault();
+        this.openLabelEditor(only);
+      }
     } else if (e.key === "Escape") {
       this.clearSelection();
     }
@@ -2754,6 +2779,226 @@ export class Game {
     return `${size}px ${this.fontFamily}`;
   }
 
+  // --- Shape labels ---
+
+  /** Where a rect/ellipse's label may go, in world units. */
+  private labelBox(shape: Shapes): Box | null {
+    let b: Box;
+    let kind: string;
+    if (shape.type === "rect") {
+      const r = normRect(shape);
+      b = { x: r.x, y: r.y, w: r.w, h: r.h };
+      kind = shape.kind ?? "rect";
+    } else if (shape.type === "ellipse") {
+      const rx = Math.abs(shape.rx);
+      const ry = Math.abs(shape.ry);
+      b = { x: shape.x - rx, y: shape.y - ry, w: 2 * rx, h: 2 * ry };
+      kind = "ellipse";
+    } else return null;
+    // The part of the box that's inside the outline: a diamond's middle, an
+    // ellipse's inscribed rectangle, the wide lower part of a triangle.
+    const [fw, fh, top] =
+      kind === "diamond"
+        ? [0.5, 0.5, 0.25]
+        : kind === "ellipse"
+          ? [0.7, 0.7, 0.15]
+          : kind === "triangle"
+            ? [0.5, 0.4, 0.5]
+            : [1, 1, 0];
+    const w = Math.max(b.w * fw - 2 * LABEL_PAD, 1);
+    const h = Math.max(b.h * fh - 2 * LABEL_PAD, 1);
+    return { x: b.x + (b.w - w) / 2, y: b.y + b.h * top + (b.h * fh - h) / 2, w, h };
+  }
+
+  /** Breaks text into lines no wider than `maxW` at the current font. */
+  private wrapLabel(text: string, maxW: number): string[] {
+    const ctx = this.ctx;
+    const lines: string[] = [];
+    for (const paragraph of text.split("\n")) {
+      let line = "";
+      for (const word of paragraph.split(" ")) {
+        const next = line ? `${line} ${word}` : word;
+        if (ctx.measureText(next).width <= maxW || !line) {
+          line = next;
+        } else {
+          lines.push(line);
+          line = word;
+        }
+        // A word wider than the shape breaks anywhere.
+        while (ctx.measureText(line).width > maxW && line.length > 1) {
+          let cut = line.length - 1;
+          while (cut > 1 && ctx.measureText(line.slice(0, cut)).width > maxW) cut--;
+          lines.push(line.slice(0, cut));
+          line = line.slice(cut);
+        }
+      }
+      lines.push(line);
+    }
+    return lines;
+  }
+
+  /** Lines and size for a label, shrunk until it fits (down to a minimum). */
+  private labelLayout(shape: Shapes, text = (shape as Labelled).label) {
+    const box = this.labelBox(shape);
+    if (!box || !text) return null;
+    this.ctx.save();
+    let fontSize = LABEL_SIZE;
+    let lines: string[];
+    for (;;) {
+      this.ctx.font = this.textFont(fontSize);
+      lines = this.wrapLabel(text, box.w);
+      const fits = lines.length * fontSize * TEXT_LINE_HEIGHT <= box.h;
+      if (fits || fontSize <= LABEL_MIN_SIZE) break;
+      fontSize = Math.max(LABEL_MIN_SIZE, fontSize * 0.9);
+    }
+    const m = this.ctx.measureText("Mg");
+    this.ctx.restore();
+    const lineHeight = fontSize * TEXT_LINE_HEIGHT;
+    const ascent = m.fontBoundingBoxAscent || fontSize * 0.8;
+    const descent = m.fontBoundingBoxDescent || fontSize * 0.2;
+    return {
+      box,
+      lines,
+      fontSize,
+      lineHeight,
+      baseline: (lineHeight - (ascent + descent)) / 2 + ascent,
+    };
+  }
+
+  /**
+   * Draws the label centred in its box, in the shape's stroke colour. Over a
+   * fill (the same colour) each letter gets an edge of canvas colour, so the
+   * words stay readable on hatching.
+   */
+  private drawLabel(shape: Shapes, onFill: boolean) {
+    const l = this.labelLayout(shape);
+    if (!l) return;
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.fillStyle = ctx.strokeStyle; // the fill pass changed fillStyle
+    ctx.font = this.textFont(l.fontSize);
+    ctx.textAlign = "center";
+    ctx.textBaseline = "alphabetic";
+    const top = l.box.y + (l.box.h - l.lines.length * l.lineHeight) / 2;
+    const cx = l.box.x + l.box.w / 2;
+    if (onFill) {
+      ctx.strokeStyle = `rgb(${CANVAS_RGB.join(",")})`;
+      ctx.lineWidth = l.fontSize / 4;
+      ctx.lineJoin = "round";
+      l.lines.forEach((line, i) => ctx.strokeText(line, cx, top + i * l.lineHeight + l.baseline));
+    }
+    l.lines.forEach((line, i) => ctx.fillText(line, cx, top + i * l.lineHeight + l.baseline));
+    ctx.restore();
+  }
+
+  /** Whether `p` is on a shape's label text. */
+  private labelHit(shape: Shapes, p: Point): boolean {
+    const l = this.labelLayout(shape);
+    if (!l) return false;
+    const h = l.lines.length * l.lineHeight;
+    const top = l.box.y + (l.box.h - h) / 2;
+    return p.x >= l.box.x && p.x <= l.box.x + l.box.w && p.y >= top && p.y <= top + h;
+  }
+
+  /** The top rect/ellipse whose area contains `pos`: where a label would go. */
+  private findLabelTarget(pos: Point): Payload | undefined {
+    for (let i = this.tempShapes.length - 1; i >= 0; i--) {
+      const shape = this.tempShapes[i]!;
+      if (canHaveLabel(shape.shape) && this.containsPoint(shape, pos)) return shape;
+    }
+    return undefined;
+  }
+
+  private openLabelEditor(target: Payload) {
+    if (!canHaveLabel(target.shape)) return;
+    this.openTextEditor(0, 0, undefined, target);
+  }
+
+  private commitLabel(ed: TextEditor) {
+    const target = this.tempShapes.find((s) => s.id === ed.labelOf);
+    if (target && canHaveLabel(target.shape) && ed.before) {
+      const shape = target.shape as Labelled;
+      const text = ed.el.value.trim();
+      if ((shape.label ?? "") !== text) {
+        if (text) shape.label = text;
+        else delete shape.label;
+        target.function = "move"; // persists in place
+        target.timestamp = Date.now();
+        this.sendShapeMessage(target);
+        this.addToHistory({
+          type: "update",
+          payload: target,
+          before: ed.before,
+          after: JSON.parse(JSON.stringify(target.shape)),
+        });
+      }
+      if (this.selectedTool === Tools.Text) this.finishedShape(target);
+      else if (this.selectedTool === Tools.Interact) {
+        this.selection.selectedShapes = [target];
+        this.selection.selectedShape = target;
+      }
+    }
+    this.onStopInteracting();
+    this.render();
+  }
+
+  // --- Export ---
+
+  /**
+   * The drawing as a PNG: the selection if there is one, otherwise
+   * everything. Drawn by the same code as the canvas, on its background.
+   * Null when there's nothing to export.
+   */
+  public exportPng(): Promise<Blob | null> {
+    const picked = new Set(this.selection.selectedShapes.map((s) => s.id));
+    const shapes = this.tempShapes.filter(
+      (s) => (!picked.size || picked.has(s.id)) && (s.function === "draw" || s.function === "move")
+    );
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    for (const s of shapes) {
+      const b = this.getShapeBoundingBox(s);
+      if (!b) continue;
+      const half = this.drawnWidth(s) / 2;
+      minX = Math.min(minX, b.minX - half);
+      minY = Math.min(minY, b.minY - half);
+      maxX = Math.max(maxX, b.maxX + half);
+      maxY = Math.max(maxY, b.maxY + half);
+    }
+    if (!Number.isFinite(minX)) return Promise.resolve(null);
+    minX -= EXPORT_PADDING;
+    minY -= EXPORT_PADDING;
+    const w = maxX + EXPORT_PADDING - minX;
+    const h = maxY + EXPORT_PADDING - minY;
+    const scale = Math.min(EXPORT_SCALE, EXPORT_MAX_PX / Math.max(w, h));
+
+    const out = document.createElement("canvas");
+    out.width = Math.ceil(w * scale);
+    out.height = Math.ceil(h * scale);
+    const ctx = out.getContext("2d")!;
+    ctx.fillStyle = `rgb(${CANVAS_RGB.join(",")})`;
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Draw with the normal drawing code, pointed at the export canvas.
+    const screen = this.ctx;
+    this.ctx = ctx;
+    try {
+      for (const s of shapes) {
+        const color = this.styleOf(s).color;
+        ctx.lineWidth = this.drawnWidth(s);
+        ctx.strokeStyle = color;
+        ctx.fillStyle = color;
+        ctx.globalAlpha = 1;
+        this.drawShape(s);
+      }
+    } finally {
+      this.ctx = screen;
+    }
+    return new Promise((resolve) => out.toBlob(resolve, "image/png"));
+  }
+
   private findTextAt(pos: { x: number; y: number }): Payload | undefined {
     for (let i = this.tempShapes.length - 1; i >= 0; i--) {
       const shape = this.tempShapes[i]!;
@@ -2770,13 +3015,20 @@ export class Game {
     this.openTextEditor(pos.x, pos.y - (fontSize * TEXT_LINE_HEIGHT) / 2);
   }
 
-  private openTextEditor(x: number, y: number, existing?: Payload) {
+  private openTextEditor(
+    x: number,
+    y: number,
+    existing?: Payload,
+    labelOf?: Payload
+  ) {
     if (this.editor) this.commitTextEditor();
     const shape =
       existing?.shape.type === "text" ? (existing.shape as TextProps) : undefined;
 
     const el = document.createElement("textarea");
-    el.value = shape?.text ?? "";
+    el.value = labelOf
+      ? ((labelOf.shape as Labelled).label ?? "")
+      : (shape?.text ?? "");
     el.spellcheck = false;
     el.wrap = "off";
     el.setAttribute("aria-label", "Text");
@@ -2797,6 +3049,16 @@ export class Game {
       overflow: "hidden",
       whiteSpace: "pre",
     });
+    if (labelOf) {
+      // Wraps inside the shape, like the drawn label.
+      el.wrap = "soft";
+      el.setAttribute("aria-label", "Shape label");
+      Object.assign(el.style, {
+        whiteSpace: "pre-wrap",
+        overflowWrap: "anywhere",
+        textAlign: "center",
+      });
+    }
 
     this.editor = {
       el,
@@ -2806,9 +3068,18 @@ export class Game {
         shape && shape.fontSize > 0
           ? shape.fontSize
           : TEXT_DEFAULT_SIZE / this.current.scale,
-      color: existing ? this.styleOf(existing).color : this.style.color,
+      color: labelOf
+        ? this.styleOf(labelOf).color
+        : existing
+          ? this.styleOf(existing).color
+          : this.style.color,
       shapeId: existing?.id,
-      before: shape ? JSON.parse(JSON.stringify(shape)) : undefined,
+      labelOf: labelOf?.id,
+      before: labelOf
+        ? JSON.parse(JSON.stringify(labelOf.shape))
+        : shape
+          ? JSON.parse(JSON.stringify(shape))
+          : undefined,
     };
     // Hide the selection box while typing; it comes back on commit.
     this.selection.selectedShapes = [];
@@ -2834,6 +3105,23 @@ export class Game {
     if (!ed) return;
     const rect = this.canvas.getBoundingClientRect();
     const scale = this.current.scale;
+    if (ed.labelOf) {
+      const target = this.tempShapes.find((s) => s.id === ed.labelOf);
+      const box = target && this.labelBox(target.shape);
+      if (!target || !box) return void this.commitTextEditor(); // erased meanwhile
+      const l = this.labelLayout(target.shape, ed.el.value || " ")!;
+      const h = l.lines.length * l.lineHeight;
+      const style = ed.el.style;
+      style.left = `${box.x * scale + this.current.x + rect.left}px`;
+      style.top = `${(box.y + (box.h - h) / 2) * scale + this.current.y + rect.top}px`;
+      style.font = this.textFont(l.fontSize * scale);
+      style.lineHeight = `${l.lineHeight * scale}px`;
+      style.color = ed.color;
+      style.caretColor = ed.color;
+      style.width = `${box.w * scale}px`;
+      style.height = `${h * scale}px`;
+      return;
+    }
     const t = this.textLayout({ text: ed.el.value, fontSize: ed.fontSize });
     const style = ed.el.style;
     style.left = `${ed.x * scale + this.current.x + rect.left}px`;
@@ -2873,6 +3161,7 @@ export class Game {
   private commitTextEditor(): void {
     const ed = this.detachTextEditor();
     if (!ed) return;
+    if (ed.labelOf) return this.commitLabel(ed);
     const text = ed.el.value.replace(/\s+$/, "");
     let result: Payload | undefined;
 
@@ -2929,8 +3218,11 @@ export class Game {
     if (this.selectedTool !== Tools.Interact || this.editor) return;
     const pos = this.getMousePos(e);
     const hit = this.findTextAt(pos);
+    const container = hit ? undefined : this.findLabelTarget(pos);
     if (hit?.shape.type === "text") {
       this.openTextEditor(hit.shape.x, hit.shape.y, hit);
+    } else if (container) {
+      this.openLabelEditor(container);
     } else if (!this.findShapeAtPosition(pos)) {
       this.openTextEditorAt(pos);
     }
@@ -3013,6 +3305,8 @@ export class Game {
     // Outlines are picked near the edge; filled shapes anywhere inside.
     const filled = this.styleOf(payload).fill !== "none";
     const edge = strokeWidth + this.styleOf(payload).strokeWidth / 2;
+    // A label is part of its shape: clicking the words picks the shape.
+    if (this.labelHit(shape, point)) return true;
     switch (shape.type) {
       case "rect": {
         const pts = polygonOf(shape);

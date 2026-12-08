@@ -363,7 +363,9 @@ active tool.
 | `Delete` / `Backspace` | Delete selection |
 | `Esc` | Clear selection / cancel; finishes text while typing |
 | `Enter` (one text selected) / double-click text | Edit the text |
+| `Enter` (one shape selected) / double-click a shape / Text tool click inside it | Edit the shape's label |
 | Double-click empty canvas (Select tool) | New text |
+| `Ctrl/⌘+Shift+E` | Export PNG: the selection, or everything |
 | `Ctrl/⌘+Enter` while typing | Finish text (`Enter` alone is a new line) |
 
 Shortcuts are ignored while typing in an input or text box. New shortcuts must
