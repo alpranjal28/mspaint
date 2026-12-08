@@ -278,7 +278,9 @@ minutes."
 | `unsubscribe` | `roomId` | |
 | `chat` | `roomId`, `message` (a JSON string of a `Payload`) | Only into rooms this connection is subscribed to. `function` is `draw`, `move`, `erase` or `un-erase`. |
 | `cursor` | `roomId`, `x`, `y` | World coordinates, throttled to 40ms by the client |
-| `cursor-leave` | `roomId` | |
+| `cursor-leave` | `roomId` | The pointer left the canvas. Hides the cursor only; the person stays in the presence list. |
+| `presence-request` | `roomId` | Answered with `presence`. The canvas sends it once it's listening, because it mounts after `subscribed`. |
+| `viewport` | `roomId`, `x`, `y`, `scale`, `width`, `height` | This client's view (the `current` transform and canvas size), sent when it changes, at most every 100ms. Validated, kept per connection for `presence`, **relayed only, never stored**. |
 | `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
 ### Server to client
@@ -290,6 +292,9 @@ minutes."
 | `subscribe-error` | Not allowed, or declined (`message` says which) |
 | `broadcasted` | Someone else's shape change |
 | `cursor` / `cursor-leave` | Someone else's cursor (`connId`, `username`) |
+| `presence` | Everyone else in the room: `users: {connId, userId, username, viewport}[]` |
+| `presence-join` / `presence-leave` | Someone subscribed / left (unsubscribe, close, or removal). `presence-join` repeats when their name finishes loading, so clients upsert by `connId`. |
+| `viewport` | Someone's view (`connId` and the fields above), for following |
 | `laser` | Someone else's laser points (`connId`, `userId`, `points`) |
 | `join-requests` | Owner only: the current pending list for the room |
 | `access-revoked` | You were removed. The socket then closes with code **4003**. |

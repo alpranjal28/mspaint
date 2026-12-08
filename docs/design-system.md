@@ -262,6 +262,20 @@ Re-center, Export, Live.
 - Keep the zoom buttons on small screens too: not everyone knows to pinch,
   and Fit has no gesture.
 
+### Presence and following
+
+- Everyone else in the room shows top right as an initial in their cursor
+  colour: up to 5, then `+N`. One entry per tab, so two tabs show twice.
+- Colours: a person's usual colour (from their user id), unless someone
+  already in the room has it; then the next free one. Cursors and avatars
+  share the lookup (`colorFor()`), so they always match.
+- Clicking someone follows their view: you see at least everything they see,
+  centred, however different your screens are. A 4px frame in their colour
+  and a "Following Bob · Stop" chip show it's on.
+- Following stops on Stop, `Esc`, clicking them again, any view change of
+  your own (wheel, Hand, pinch, zoom buttons, Fit, Re-center), or when they
+  leave.
+
 ### Touch
 
 - One finger acts as the mouse, with whatever tool is active.

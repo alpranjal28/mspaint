@@ -231,16 +231,26 @@ interface RemoteCursor {
   lastSeen: number;
 }
 const CURSOR_SEND_INTERVAL_MS = 40; // ~25 updates/s per person
+const VIEWPORT_SEND_INTERVAL_MS = 100; // the view, for anyone following you
+/** What part of the canvas someone is looking at (screen px, like `current`). */
+type Viewport = { x: number; y: number; scale: number; width: number; height: number };
+/** Someone else in the room (one entry per tab), for the presence list. */
+interface Peer {
+  userId: string;
+  username: string;
+  color: string;
+  viewport: Viewport | null;
+}
 const CURSOR_STALE_MS = 30_000; // safety net if a leave message is missed
 const CURSOR_COLORS = [
   "#FF6B6B", "#FFA94D", "#FCC419", "#51CF66",
   "#22B8CF", "#4DABF7", "#9775FA", "#F06595",
 ];
 // Stable per user, so someone keeps their color across reloads.
-function cursorColor(userId: string) {
+function cursorColorIndex(userId: string) {
   let h = 0;
   for (const ch of userId) h = (h * 31 + ch.charCodeAt(0)) | 0;
-  return CURSOR_COLORS[Math.abs(h) % CURSOR_COLORS.length]!;
+  return Math.abs(h) % CURSOR_COLORS.length;
 }
 
 export class Game {
@@ -292,6 +302,15 @@ export class Game {
   private redoStack: Action[] = [];
   private maxHistorySize = 50;
   private cursors = new Map<string, RemoteCursor>(); // keyed by connection id
+  /** Everyone else in the room, by connection id. */
+  private peers = new Map<string, Peer>();
+  /** Colour per user: their usual one, unless someone here already has it. */
+  private userColors = new Map<string, string>();
+  /** The connection whose view this one copies, if any. */
+  private following: string | null = null;
+  private lastViewportKey = "";
+  private lastViewportSent = 0;
+  private viewportTimer?: number;
   /** Laser trails: "self" plus one per remote connection id. */
   private lasers = new Map<string, LaserPoint[]>();
   private laserActive = false;
@@ -341,6 +360,8 @@ export class Game {
     this.init();
     this.initSocket();
     this.initEvents();
+    // Now that this canvas is listening: who's here already?
+    this.sendRaw({ type: "presence-request", roomId: this.roomId });
   }
 
   // --- Initialization ---
@@ -348,6 +369,105 @@ export class Game {
     const shapes = await getExistingShapes(this.roomId);
     this.tempShapes = this.processShapes(shapes);
     this.render();
+  }
+
+  // --- Presence and following ---
+
+  /** A user's cursor and avatar colour, kept distinct while colours last. */
+  private colorFor(userId: string): string {
+    const known = this.userColors.get(userId);
+    if (known) return known;
+    const taken = new Set(
+      [...this.peers.values()].filter((p) => p.userId !== userId).map((p) => this.userColors.get(p.userId))
+    );
+    const start = cursorColorIndex(userId);
+    let color = CURSOR_COLORS[start]!;
+    for (let i = 0; i < CURSOR_COLORS.length; i++) {
+      const c = CURSOR_COLORS[(start + i) % CURSOR_COLORS.length]!;
+      if (!taken.has(c)) {
+        color = c;
+        break;
+      }
+    }
+    this.userColors.set(userId, color);
+    return color;
+  }
+
+  private emitPresence() {
+    this.onRoomEvent?.({
+      type: "presence",
+      users: [...this.peers].map(([connId, p]) => ({
+        connId,
+        userId: p.userId,
+        username: p.username,
+        color: p.color,
+      })),
+      following: this.following,
+    });
+  }
+
+  private addPeer(connId: string, userId: string, username: string, viewport: Viewport | null = null) {
+    const known = this.peers.get(connId);
+    this.peers.set(connId, {
+      userId,
+      username,
+      color: this.colorFor(userId),
+      viewport: viewport ?? known?.viewport ?? null,
+    });
+    this.emitPresence();
+  }
+
+  /** Copies someone's view, then keeps copying it; null stops. */
+  public follow(connId: string | null): void {
+    this.following = connId && this.peers.has(connId) ? connId : null;
+    const v = this.following ? this.peers.get(this.following)?.viewport : null;
+    if (v) this.showView(v);
+    this.emitPresence();
+  }
+
+  /** The user moved the view themselves: following ends. */
+  private stopFollowing() {
+    if (!this.following) return;
+    this.following = null;
+    this.emitPresence();
+  }
+
+  /** Shows all of what `v` shows, centred, however big this screen is. */
+  private showView(v: Viewport) {
+    const left = -v.x / v.scale;
+    const top = -v.y / v.scale;
+    const w = v.width / v.scale;
+    const h = v.height / v.scale;
+    const scale = Math.min(
+      Math.max(Math.min(this.canvas.width / w, this.canvas.height / h), MIN_SCALE),
+      MAX_SCALE
+    );
+    this.target.scale = scale;
+    this.target.x = this.canvas.width / 2 - (left + w / 2) * scale;
+    this.target.y = this.canvas.height / 2 - (top + h / 2) * scale;
+    this.animate();
+  }
+
+  /** Sends this view when it changes, at most every VIEWPORT_SEND_INTERVAL_MS. */
+  private queueViewport() {
+    const v: Viewport = {
+      x: Math.round(this.target.x),
+      y: Math.round(this.target.y),
+      scale: Math.round(this.target.scale * 1000) / 1000,
+      width: this.canvas.width,
+      height: this.canvas.height,
+    };
+    const key = `${v.x},${v.y},${v.scale},${v.width},${v.height}`;
+    if (key === this.lastViewportKey || !v.width || !v.height) return;
+    clearTimeout(this.viewportTimer);
+    const wait = this.lastViewportSent + VIEWPORT_SEND_INTERVAL_MS - Date.now();
+    const sendNow = () => {
+      this.lastViewportKey = key;
+      this.lastViewportSent = Date.now();
+      this.sendRaw({ type: "viewport", roomId: this.roomId, ...v });
+    };
+    if (wait <= 0) sendNow();
+    else this.viewportTimer = window.setTimeout(() => this.queueViewport(), wait);
   }
   // filter/processing for init
   private processShapes(shapes: Payload[] = []): Payload[] {
@@ -373,12 +493,32 @@ export class Game {
           x: data.x,
           y: data.y,
           username: data.username,
-          color: cursorColor(data.userId),
+          color: this.colorFor(data.userId),
           lastSeen: Date.now(),
         });
         this.render();
       } else if (data.type === "join-requests") {
         this.onRoomEvent?.(data);
+      } else if (data.type === "presence" && Array.isArray(data.users)) {
+        for (const u of data.users) this.addPeer(u.connId, u.userId, u.username, u.viewport);
+      } else if (data.type === "presence-join") {
+        this.addPeer(data.connId, data.userId, data.username);
+      } else if (data.type === "presence-leave") {
+        this.peers.delete(data.connId);
+        if (this.cursors.delete(data.connId)) this.render();
+        if (this.following === data.connId) this.following = null;
+        this.emitPresence();
+      } else if (data.type === "viewport") {
+        const peer = this.peers.get(data.connId);
+        if (!peer) return;
+        peer.viewport = {
+          x: data.x,
+          y: data.y,
+          scale: data.scale,
+          width: data.width,
+          height: data.height,
+        };
+        if (this.following === data.connId) this.showView(peer.viewport);
       } else if (data.type === "laser" && Array.isArray(data.points)) {
         // Spread the batch over the interval it was drawn in, so it fades
         // smoothly instead of in steps.
@@ -1310,6 +1450,7 @@ export class Game {
         break;
 
       case Tools.Hand:
+        this.stopFollowing();
         this.canvasDrag = {
           active: true,
           startX: e.clientX,
@@ -2009,6 +2150,7 @@ export class Game {
   // --- Event Handlers ---
   private onWheel = (e: WheelEvent) => {
     e.preventDefault();
+    this.stopFollowing();
     const pos = this.getMousePos(e);
     if (e.ctrlKey) {
       const delta = e.deltaY > 0 ? 0.95 : 1.05;
@@ -2608,6 +2750,7 @@ export class Game {
     this.tempShapes.sort((a, b) => this.zOf(a) - this.zOf(b));
     // Connectors follow their shapes, however those shapes changed.
     this.resolveAllConnectors();
+    this.queueViewport();
     // The level being zoomed to (not every animation frame), as a percentage.
     const zoom = Math.round(this.target.scale * 100);
     if (zoom !== this.lastZoom) {
@@ -2756,6 +2899,7 @@ export class Game {
       }
     } else if (e.key === "Escape") {
       this.clearSelection();
+      this.stopFollowing();
     }
   };
 
@@ -3682,6 +3826,7 @@ export class Game {
     if (this.cursorTimer !== undefined) clearTimeout(this.cursorTimer);
     if (this.laserTimer !== undefined) clearTimeout(this.laserTimer);
     if (this.laserFrame !== undefined) cancelAnimationFrame(this.laserFrame);
+    clearTimeout(this.viewportTimer);
     // Remove touch events
     this.canvas.removeEventListener("touchstart", this.onTouchStart);
     this.canvas.removeEventListener("touchmove", this.onTouchMove);
@@ -3705,22 +3850,26 @@ export class Game {
   }
 
   public zoomIn(): void {
+    this.stopFollowing();
     const next = ZOOM_STEPS.find((s) => s > this.target.scale + 0.001);
     this.zoomTo(next ?? MAX_SCALE);
   }
 
   public zoomOut(): void {
+    this.stopFollowing();
     const prev = [...ZOOM_STEPS].reverse().find((s) => s < this.target.scale - 0.001);
     this.zoomTo(prev ?? MIN_SCALE);
   }
 
   /** Back to 100%, around the middle of the screen. */
   public resetZoom(): void {
+    this.stopFollowing();
     this.zoomTo(1);
   }
 
   /** Frames every shape, never zooming in past 100%. Empty board: re-center. */
   public zoomToFit(): void {
+    this.stopFollowing();
     const b = this.contentBounds(this.tempShapes);
     if (!b) return this.recenterCanvas();
     const w = Math.max(b.maxX - b.minX, 1);
@@ -3753,6 +3902,7 @@ export class Game {
   }
 
   public recenterCanvas() {
+    this.stopFollowing();
     this.target.x = 0;
     this.target.y = 0;
     this.target.scale = 1;
@@ -3819,6 +3969,7 @@ export class Game {
   private onTouchStart = (e: TouchEvent) => {
     e.preventDefault();
     if (e.touches.length >= 2) {
+      this.stopFollowing();
       this.cancelTouchGesture();
       this.pinch = this.pinchOf(e);
       this.touchesSpent = true;

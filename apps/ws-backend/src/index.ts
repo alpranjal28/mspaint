@@ -56,8 +56,33 @@ const userMap = new Map<
     // Per-connection id, so one user in two tabs shows two cursors.
     connId: string;
     username: string;
+    /** The last view this connection reported, per room (for following). */
+    viewports: Map<number, Viewport>;
   }
 >();
+
+/** What part of the canvas a client is looking at. Relayed, never stored. */
+type Viewport = { x: number; y: number; scale: number; width: number; height: number };
+
+/** Who is in a room, for the presence list: everyone but `except`. */
+function presenceOf(roomId: number, except?: WebSocket) {
+  return [...(roomMap.get(roomId) ?? [])]
+    .filter((ws) => ws !== except)
+    .map((ws) => userMap.get(ws))
+    .filter((u): u is NonNullable<typeof u> => !!u)
+    .map((u) => ({
+      connId: u.connId,
+      userId: u.userId,
+      username: u.username,
+      viewport: u.viewports.get(roomId) ?? null,
+    }));
+}
+
+function announceJoin(ws: WebSocket, roomId: number) {
+  const u = userMap.get(ws);
+  if (!u) return;
+  relayToRoom(roomId, ws, { type: "presence-join", connId: u.connId, userId: u.userId, username: u.username });
+}
 
 // Send to everyone in a room except the sender. Nothing here is persisted.
 function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
@@ -102,6 +127,7 @@ function admit(ws: WebSocket, roomId: number) {
   roomMap.get(roomId)!.add(ws);
   user.rooms.add(roomId);
   send(ws, { type: "subscribed", roomId });
+  announceJoin(ws, roomId);
   lastRequestsSent.delete(roomId); // owner may have just arrived: resend requests
 }
 
@@ -195,9 +221,13 @@ setInterval(() => {
   syncMemberships().catch((e) => console.error("membership sync failed", e));
 }, MEMBERSHIP_SYNC_MS);
 
+/** This connection left the room: its cursor and presence go. */
 function announceLeave(ws: WebSocket, roomId: number) {
   const user = userMap.get(ws);
-  if (user) relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });
+  if (!user) return;
+  relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });
+  relayToRoom(roomId, ws, { type: "presence-leave", connId: user.connId });
+  user.viewports.delete(roomId);
 }
 
 // Debounce timers and latest move messages per shape id
@@ -247,6 +277,7 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
     rooms: new Set<number>(),
     connId: randomUUID(),
     username: "Someone",
+    viewports: new Map<number, Viewport>(),
     lastLaserAt: 0,
     messages: newMessageBucket(),
     writes: newWriteBucket(),
@@ -261,7 +292,10 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
   prismaClient.user
     .findUnique({ where: { id: userId }, select: { username: true } })
     .then((u) => {
-      if (u) connection.username = u.username;
+      if (!u) return;
+      connection.username = u.username;
+      // Anyone who saw "Someone" join gets the real name.
+      connection.rooms.forEach((roomId) => announceJoin(ws, roomId));
     })
     .catch((e) => console.log("username lookup failed", e));
 
@@ -320,7 +354,10 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       const roomId = Number(parsedData.roomId);
       // Only relay into rooms this connection actually subscribed to.
       if (!connection.rooms.has(roomId)) return;
-      if (parsedData.type === "cursor-leave") return announceLeave(ws, roomId);
+      // The pointer left the canvas: only the cursor goes, not the presence.
+      if (parsedData.type === "cursor-leave") {
+        return relayToRoom(roomId, ws, { type: "cursor-leave", connId: connection.connId });
+      }
       const x = Number(parsedData.x);
       const y = Number(parsedData.y);
       if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -332,6 +369,34 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
         x,
         y,
       });
+      return;
+    }
+
+    // --- Presence and views: relayed only, never stored ---
+    // The canvas asks once it's listening (it mounts after "subscribed").
+    if (parsedData.type === "presence-request") {
+      const roomId = Number(parsedData.roomId);
+      if (!connection.rooms.has(roomId)) return;
+      send(ws, { type: "presence", roomId, users: presenceOf(roomId, ws) });
+      return;
+    }
+    if (parsedData.type === "viewport") {
+      const roomId = Number(parsedData.roomId);
+      if (!connection.rooms.has(roomId)) return;
+      const v = {
+        x: Number(parsedData.x),
+        y: Number(parsedData.y),
+        scale: Number(parsedData.scale),
+        width: Number(parsedData.width),
+        height: Number(parsedData.height),
+      };
+      const ok =
+        Number.isFinite(v.x) && Number.isFinite(v.y) &&
+        v.scale > 0 && v.scale <= 100 &&
+        v.width >= 1 && v.width <= 20000 && v.height >= 1 && v.height <= 20000;
+      if (!ok) return;
+      connection.viewports.set(roomId, v);
+      relayToRoom(roomId, ws, { type: "viewport", connId: connection.connId, ...v });
       return;
     }
 

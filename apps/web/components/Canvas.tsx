@@ -276,6 +276,55 @@ function ZoomControls({
   );
 }
 
+type PresenceUser = { connId: string; userId: string; username: string; color: string };
+const MAX_AVATARS = 5;
+
+/** Who else is here. Click someone to follow their view; again to stop. */
+function PresenceList({
+  users,
+  following,
+  onFollow,
+}: {
+  users: PresenceUser[];
+  following: string | null;
+  onFollow: (connId: string | null) => void;
+}) {
+  if (!users.length) return null;
+  const shown = users.slice(0, MAX_AVATARS);
+  const rest = users.length - shown.length;
+  return (
+    <div className="flex items-center" role="group" aria-label="People in this room">
+      {shown.map((u) => {
+        const active = following === u.connId;
+        return (
+          <button
+            key={u.connId}
+            type="button"
+            onClick={() => onFollow(active ? null : u.connId)}
+            title={active ? `Stop following ${u.username}` : `Follow ${u.username}`}
+            aria-label={active ? `Stop following ${u.username}` : `Follow ${u.username}`}
+            aria-pressed={active}
+            className={`-ml-2 grid h-9 w-9 place-items-center rounded-full border-2 text-sm font-semibold text-ink transition-transform first:ml-0 hover:z-10 hover:-translate-y-0.5 ${
+              active ? "z-10 border-white" : "border-slate-panel"
+            }`}
+            style={{ backgroundColor: u.color }}
+          >
+            {u.username.trim().charAt(0).toUpperCase() || "?"}
+          </button>
+        );
+      })}
+      {rest > 0 && (
+        <span
+          className="-ml-2 grid h-9 min-w-9 place-items-center rounded-full border-2 border-slate-panel bg-slate-panel px-2 text-xs font-medium text-white/70"
+          title={users.slice(MAX_AVATARS).map((u) => u.username).join(", ")}
+        >
+          +{rest}
+        </span>
+      )}
+    </div>
+  );
+}
+
 function Divider({ vertical = false }: { vertical?: boolean }) {
   return (
     <div
@@ -443,6 +492,8 @@ export default function Canvas({
   const [selectedTool, setSelectedTool] = useState<Tools>(Tools.Hand);
   const [game, setGame] = useState<Game>();
   const [zoomPercent, setZoomPercent] = useState(100);
+  const [presence, setPresence] = useState<PresenceUser[]>([]);
+  const [following, setFollowing] = useState<string | null>(null);
   const [isInteracting, setIsInteracting] = useState(false);
   // Only the owner's connection ever receives these.
   const [joinRequests, setJoinRequests] = useState<JoinRequest[]>([]);
@@ -594,6 +645,9 @@ export default function Canvas({
             setSelectedTool(event.tool as Tools);
           } else if (event.type === "selection") {
             setSelectionCount(event.count as number);
+          } else if (event.type === "presence") {
+            setPresence(event.users as PresenceUser[]);
+            setFollowing((event.following as string | null) ?? null);
           } else if (event.type === "zoom") {
             setZoomPercent(event.percent as number);
           }
@@ -690,6 +744,42 @@ export default function Canvas({
           {ERASE_TOOLS.map((d) => tool(d, true))}
         </div>
       </div>
+
+      {/* Who's here: top right (below the toolbar on smaller screens) */}
+      <div className={`fixed right-3 top-[4.75rem] z-20 transition-opacity duration-200 select-none sm:right-6 sm:top-24 xl:top-7 ${fade}`}>
+        <PresenceList users={presence} following={following} onFollow={(id) => game?.follow(id)} />
+      </div>
+
+      {/* Following someone: their colour around the screen, and a way out */}
+      {(() => {
+        const leader = following ? presence.find((u) => u.connId === following) : undefined;
+        if (!leader) return null;
+        return (
+          <>
+            <div
+              className="pointer-events-none fixed inset-0 z-10 border-4"
+              style={{ borderColor: leader.color }}
+              aria-hidden
+            />
+            <div className="fixed bottom-20 left-1/2 z-30 -translate-x-1/2 md:bottom-24">
+              <div
+                className="flex items-center gap-2 rounded-full py-1 pl-3 pr-1 text-sm font-medium text-ink shadow-lg"
+                style={{ backgroundColor: leader.color }}
+                role="status"
+              >
+                Following {leader.username}
+                <button
+                  type="button"
+                  onClick={() => game?.follow(null)}
+                  className="rounded-full bg-ink/15 px-2.5 py-1 text-xs font-semibold hover:bg-ink/25"
+                >
+                  Stop
+                </button>
+              </div>
+            </div>
+          </>
+        );
+      })()}
 
       {/* Quick actions */}
       <div
