@@ -494,9 +494,14 @@ function ExportChooser({ onExport }: { onExport: (f: ExportFormat) => void }) {
   );
 }
 
-type PresentState = { name: string; index: number; total: number };
+/** The frame on show. `by`: following that person's presentation. */
+type PresentState = { name: string; index: number; total: number; by: string | null };
 
-/** Presenting: where we are, and the way through and out. Keys work too. */
+/**
+ * Presenting: where we are, and the way through and out. Keys work too.
+ * Following someone else's presentation, they move: it says whose it is, and
+ * offers only a way out.
+ */
 function PresentBar({
   state,
   onPrev,
@@ -509,6 +514,30 @@ function PresentBar({
   onExit: () => void;
 }) {
   const step = "flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent";
+  if (state.by) {
+    return (
+      <div className="fixed inset-x-3 bottom-4 z-30 flex justify-center md:bottom-6" role="region" aria-label="Presentation">
+        <div className="flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-slate-panel/95 p-1 pl-4 text-white shadow-2xl shadow-black/40 backdrop-blur select-none">
+          <Presentation className="h-4 w-4 shrink-0 text-sun" />
+          <span className="min-w-0 truncate text-sm font-medium" role="status">
+            <span className="text-white/60">{state.by} is presenting · </span>
+            {state.name}
+            <span className="ml-2 tabular-nums text-white/50">
+              {state.index + 1} / {state.total}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={onExit}
+            className="ml-1 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-semibold hover:bg-white/20"
+            title="Back to the board; you can follow along again (Esc)"
+          >
+            <X className="h-4 w-4" /> Leave
+          </button>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="fixed inset-x-3 bottom-4 z-30 flex justify-center md:bottom-6" role="region" aria-label="Presenting">
       <div className="flex max-w-full items-center gap-1 rounded-full border border-white/10 bg-slate-panel/95 p-1 text-white shadow-2xl shadow-black/40 backdrop-blur select-none">
@@ -1002,6 +1031,8 @@ export default function Canvas({
   // Frames in the room (for Present), and the one on show while presenting.
   const [frameCount, setFrameCount] = useState(0);
   const [presenting, setPresenting] = useState<PresentState | null>(null);
+  // Someone else presenting to the room, and whether we're following along.
+  const [roomPresenter, setRoomPresenter] = useState<{ username: string; watching: boolean } | null>(null);
 
   // --- Comments ---
   const [commentsOpen, setCommentsOpen] = useState(false);
@@ -1259,9 +1290,13 @@ export default function Canvas({
                     name: event.name as string,
                     index: event.index as number,
                     total: event.total as number,
+                    by: (event.by as string | null) ?? null,
                   }
                 : null
             );
+          } else if (event.type === "presenter") {
+            const p = event.presenter as { username: string } | null;
+            setRoomPresenter(p ? { username: p.username, watching: !!event.watching } : null);
           } else if (event.type === "role") {
             setRole(event.role === "viewer" ? "viewer" : "editor");
           } else if (event.type === "presence") {
@@ -1632,8 +1667,24 @@ export default function Canvas({
           state={presenting}
           onPrev={() => game?.presentStep(-1)}
           onNext={() => game?.presentStep(1)}
-          onExit={() => game?.present(null)}
+          onExit={() => (presenting.by ? game?.followPresentation(false) : game?.present(null))}
         />
+      )}
+
+      {/* Someone's presenting and we stepped out: a way back in */}
+      {roomPresenter && !roomPresenter.watching && !presenting && (
+        <div className="fixed left-1/2 top-[4.75rem] z-30 -translate-x-1/2 sm:top-24">
+          <div
+            className="flex items-center gap-2 rounded-full border border-white/10 bg-slate-panel/95 py-1 pl-3 pr-1 text-sm font-medium text-white shadow-2xl shadow-black/40 backdrop-blur"
+            role="status"
+          >
+            <Presentation className="h-4 w-4 text-sun" />
+            {roomPresenter.username} is presenting
+            <button type="button" onClick={() => game?.followPresentation(true)} className="rounded-full bg-sun px-3 py-1 text-xs font-semibold text-ink transition-colors hover:bg-sun-light">
+              Follow along
+            </button>
+          </div>
+        </div>
       )}
 
       <JoinRequests

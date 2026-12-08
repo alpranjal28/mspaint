@@ -375,6 +375,13 @@ export class Game {
   private pointer: Point | null = null;
   /** The frame being presented, if any: only it shows, filling the screen. */
   private presenting: string | null = null;
+  /** Someone else presenting to the room (null: nobody, or this user). */
+  private roomPresenter: { connId: string; username: string; frameId: string } | null = null;
+  /**
+   * Following roomPresenter's presentation: their frame on show, moving when
+   * they move. On when they start; Esc steps out, followPresentation() back in.
+   */
+  private watching = false;
   private lastFramesKey = "";
   /** Shapes inside a frame being dragged: they move along, then leave the selection. */
   private carried: Payload[] = [];
@@ -667,6 +674,8 @@ export class Game {
         this.render();
       } else if (data.type === "join-requests") {
         this.onRoomEvent?.(data);
+      } else if (data.type === "presenter") {
+        this.onPresenter(data.presenter ?? null);
       } else if (data.type === "comment" || data.type === "comment-deleted" || data.type === "comment-error") {
         // Comments live in React (CommentsPanel); the canvas only draws pins.
         this.onRoomEvent?.(data);
@@ -926,11 +935,23 @@ export class Game {
     return this.tempShapes.filter((s) => isFrame(s.shape)).sort((a, b) => byName.compare(frameName(a), frameName(b)));
   }
 
-  /** Starts presenting at `frameId` (or the first frame); null stops. */
+  /**
+   * Presents to the room from `frameId` (or the first frame); null stops.
+   * Everyone else in the room follows along (see "present" in the protocol).
+   */
   public present(frameId: string | null): void {
     if (this.editor) this.commitTextEditor();
     const frames = this.framesInOrder();
     const frame = frameId === null ? undefined : (frames.find((f) => f.id === frameId) ?? frames[0]);
+    const wasPresenting = !!this.presenting && !this.watching;
+    this.watching = false;
+    this.setPresenting(frame);
+    if (frame || wasPresenting) this.sendRaw({ type: "present", roomId: this.roomId, frameId: this.presenting });
+    this.emitPresenter();
+  }
+
+  /** Shows `frame` alone, filling the screen; undefined goes back to the board. */
+  private setPresenting(frame: Payload | undefined) {
     this.presenting = frame?.id ?? null;
     if (frame) {
       this.stopFollowing();
@@ -942,6 +963,53 @@ export class Game {
     this.render();
   }
 
+  /** Follows someone else's presentation (on), or steps out of it (off). */
+  public followPresentation(on: boolean): void {
+    if (on && this.roomPresenter) {
+      if (this.editor) this.commitTextEditor();
+      this.watching = true;
+      this.watchPresenter();
+    } else if (!on && this.watching) {
+      this.watching = false;
+      this.setPresenting(undefined);
+    }
+    this.emitPresenter();
+  }
+
+  /** Shows the presenter's frame, once it's loaded here. */
+  private watchPresenter() {
+    const p = this.roomPresenter;
+    if (!this.watching || !p || this.presenting === p.frameId) return;
+    const frame = this.tempShapes.find((s) => s.id === p.frameId && isFrame(s.shape));
+    if (frame) this.setPresenting(frame);
+  }
+
+  /** The room's presenter changed, or moved to another frame. */
+  private onPresenter(p: { connId: string; username: string; frameId: string; self?: boolean } | null) {
+    if (!p || p.self) {
+      // Nobody presents now (or it's us): those following go back to the board.
+      this.roomPresenter = null;
+      if (this.watching) {
+        this.watching = false;
+        this.setPresenting(undefined);
+      }
+    } else {
+      // Someone starts (or takes over, even from us): everyone follows.
+      if (this.roomPresenter?.connId !== p.connId) this.watching = true;
+      this.roomPresenter = { connId: p.connId, username: p.username, frameId: p.frameId };
+      this.watchPresenter();
+    }
+    this.emitPresenter();
+  }
+
+  private emitPresenter() {
+    this.onRoomEvent?.({
+      type: "presenter",
+      presenter: this.roomPresenter && { connId: this.roomPresenter.connId, username: this.roomPresenter.username },
+      watching: this.watching,
+    });
+  }
+
   /** Starts presenting: from the selected frame if there is one, else the first. */
   public startPresenting(): void {
     const picked = this.selection.selectedShapes.find((s) => isFrame(s.shape));
@@ -951,7 +1019,7 @@ export class Game {
 
   /** Next (+1) or previous (-1) frame while presenting. */
   public presentStep(dir: 1 | -1): void {
-    if (!this.presenting) return;
+    if (!this.presenting || this.watching) return; // the presenter moves
     const frames = this.framesInOrder();
     const i = frames.findIndex((f) => f.id === this.presenting);
     const next = frames[i + dir];
@@ -979,11 +1047,15 @@ export class Game {
       index: i,
       total: frames.length,
       name: i >= 0 ? frameName(frames[i]!) : "",
+      // Following someone else's presentation: whose.
+      by: this.watching ? (this.roomPresenter?.username ?? null) : null,
     });
   }
 
   /** Tells the UI which frames exist (for Present), when that changes. */
   private emitFrames() {
+    // Following a presentation that started before its frame loaded here.
+    if (this.watching && this.presenting !== this.roomPresenter?.frameId) this.watchPresenter();
     const frames = this.framesInOrder();
     const key = frames.map((f) => `${f.id}:${frameName(f)}`).join("|");
     if (key === this.lastFramesKey) return;
@@ -991,7 +1063,9 @@ export class Game {
     this.onRoomEvent?.({ type: "frames", frames: frames.map((f) => ({ id: f.id, name: frameName(f) })) });
     if (this.presenting) {
       // The frame went away (erased, by anyone): show the next one, or stop.
-      if (!frames.some((f) => f.id === this.presenting)) this.present(frames[0]?.id ?? null);
+      // Following someone, it's theirs to do: we go where they go.
+      if (this.watching) this.emitPresent();
+      else if (!frames.some((f) => f.id === this.presenting)) this.present(frames[0]?.id ?? null);
       else this.emitPresent();
     }
   }
@@ -2898,6 +2972,13 @@ export class Game {
     this.cursors.clear();
     this.following = null;
     this.emitPresence();
+    // A presentation: ours ended with the old connection, so start it
+    // again; one we followed is resent with the presence, if it's still on.
+    if (this.presenting && !this.watching) {
+      this.sendRaw({ type: "present", roomId: this.roomId, frameId: this.presenting });
+    } else {
+      this.onPresenter(null);
+    }
     this.sendRaw({ type: "presence-request", roomId: this.roomId });
     this.lastViewportKey = "";
     this.queueViewport();
@@ -3929,6 +4010,14 @@ export class Game {
 
     const mod = e.ctrlKey || e.metaKey;
     const key = e.key.toLowerCase();
+    if (this.presenting && this.watching) {
+      // Following: the presenter moves; Esc steps out.
+      if (e.key === "Escape") {
+        e.preventDefault();
+        this.followPresentation(false);
+      }
+      return;
+    }
     if (this.presenting) {
       if (["ArrowRight", "ArrowDown", "PageDown", " ", "Enter"].includes(e.key)) {
         e.preventDefault();

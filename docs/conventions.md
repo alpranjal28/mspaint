@@ -443,10 +443,11 @@ minutes."
 | `chat` | `roomId`, `message` (a JSON string of a `Payload`) | Only into rooms this connection is subscribed to **as an editor**; a viewer's is dropped silently. `function` is `draw`, `move`, `erase` or `un-erase`. |
 | `cursor` | `roomId`, `x`, `y` | World coordinates, throttled to 40ms by the client |
 | `cursor-leave` | `roomId` | The pointer left the canvas. Hides the cursor only; the person stays in the presence list. |
-| `presence-request` | `roomId` | Answered with `presence`. The canvas sends it once it's listening, because it mounts after `subscribed`. |
+| `presence-request` | `roomId` | Answered with `presence`, then `presenter` if someone is presenting. The canvas sends it once it's listening, because it mounts after `subscribed`. |
 | `ping` | none | Answered with `pong`. The client sends one every 5s and treats 12s of silence as a dead link: on bad wifi a socket can go quiet without ever closing. |
 | `viewport` | `roomId`, `x`, `y`, `scale`, `width`, `height` | This client's view (the `current` transform and canvas size), sent when it changes, at most every 100ms. Validated, kept per connection for `presence`, **relayed only, never stored**. |
 | `comment` | `roomId`, `id`, `op`, and per op: `add` `body`, then `shapeId` (a new thread) or `parentId` (a reply), and optionally `mentions` (user ids, at most 20); `resolve` `resolved: boolean`; `delete` | Comments. Any subscribed connection, **viewers included**: commenting doesn't change the drawing. `id` is client-made: a re-sent `add` is stored once and confirmed again. `body` is trimmed, 1 to 2000 characters. A thread's `shapeId` must be a shape of the room (erased counts: undo brings it back); a reply's parent must be a root comment in the room, and the reply takes its shape. `mentions` keeps only members of the room other than the author; anything else is dropped quietly. Resolve and reopen apply to roots, by anyone. Delete only by the author or the room's owner; a root takes its replies. Counts against the write limit. |
+| `present` | `roomId`, `frameId` (a string up to 100 chars, or `null`) | Presenting to the room: a frame id starts, or moves to that frame; `null` stops. Any subscribed connection, **viewers included** (it changes nothing). One presenter per room: a new one takes over. A stop from anyone but the presenter is ignored. Held in memory, **never stored**; it ends when the presenter stops, unsubscribes, is removed or drops. A presenter who reconnects sends it again. |
 | `laser` | `roomId`, `points: {x, y, start?}[]` | Laser pointer. Batched every 30ms by the client; 1 to 64 points, finite numbers, at most one message per 15ms, otherwise dropped. **Relayed only, never stored.** `start` begins a new stroke. |
 
 ### Server to client
@@ -464,6 +465,7 @@ minutes."
 | `presence-join` / `presence-leave` | Someone subscribed / left (unsubscribe, close, or removal). `presence-join` repeats when their name finishes loading, so clients upsert by `connId`. |
 | `viewport` | Someone's view (`connId` and the fields above), for following |
 | `laser` | Someone else's laser points (`connId`, `userId`, `points`) |
+| `presenter` | Who's presenting in `roomId` now: `presenter: {connId, userId, username, frameId, self}` or `null`. To everyone in the room on each change (`self` is true for the presenter), and to a joiner after `presence`. Clients follow along on a new presenter, and go back to the board on `null`. |
 | `comment` | A comment was stored or changed (add, resolve, reopen), as `comment` in the HTTP shape. To everyone in the room, **the sender included**: that's its confirmation. Upsert by `id`. |
 | `comment-deleted` | `id` was deleted, with its replies if it was a root. To everyone, the sender included. |
 | `comment-error` | To the sender only: `id` and a `message` to show (empty body, not your comment, gone, ...). |

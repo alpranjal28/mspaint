@@ -455,6 +455,16 @@ look, so the style panel hides for the Frame tool.
   and Exit. Arrows, Space, `Enter` and `PageDown` step forward; `←`, `↑`,
   `PageUp` and `Backspace` step back; `Esc` exits. Nothing can be edited
   while presenting. The laser still works.
+- **Presenting to the room.** Presenting is live: everyone else in the room
+  follows along, frame by frame, including whoever joins midway. They
+  don't need to accept first. Their pill reads "Alice is presenting ·
+  name · i / n" (a sun Presentation icon first) with Leave, and has no
+  arrows: only the presenter moves, and their keys do nothing. `Esc` or
+  Leave goes back to the board. Then a pill under the toolbar, "Alice is
+  presenting" with a sun "Follow along" button, joins again at the frame on
+  show. Someone else pressing Present takes over, and the old presenter
+  follows them. When the presenter stops or leaves, everyone is back on the
+  board. Lasers show to everyone, so pointing works for both sides.
 
 ### Comments
 
@@ -557,6 +567,7 @@ active tool.
 | `Ctrl/⌘+Shift+E` | Export PNG: the selection (selected frames: just their area), or everything |
 | Double-click a frame's name | Rename the frame |
 | While presenting: `→` `Space` `Enter` / `←` `Backspace` / `Esc` | Next frame / previous frame / stop |
+| Following a presentation: `Esc` | Back to the board (Follow along rejoins) |
 | `Ctrl/⌘+Enter` while typing | Finish text (`Enter` alone is a new line) |
 
 Shortcuts are ignored while typing in an input or text box. New shortcuts must

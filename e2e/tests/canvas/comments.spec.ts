@@ -126,6 +126,7 @@ test("comments: viewers can comment too", async ({ page, browser }) => {
   await vicPage.waitForTimeout(600);
   await vicPage.keyboard.press("c");
   await vicPage.mouse.click(400, 275);
+  await expect(vicPage.getByRole("textbox", { name: "New comment" })).toBeFocused();
   await vicPage.keyboard.type("Looks good to me");
   await vicPage.keyboard.press("Enter");
   await expect.poll(() => storedComments(room.id).map((c) => c.body)).toEqual(["Looks good to me"]);

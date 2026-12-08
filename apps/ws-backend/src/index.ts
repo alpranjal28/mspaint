@@ -86,6 +86,27 @@ function announceJoin(ws: WebSocket, roomId: number) {
   relayToRoom(roomId, ws, { type: "presence-join", connId: u.connId, userId: u.userId, username: u.username });
 }
 
+// --- Presenting: one presenter per room, followed by everyone else ---
+// Who is presenting, and which frame is on show. Held in memory only: it
+// ends when the presenter stops, leaves or drops.
+const presenters = new Map<number, { ws: WebSocket; frameId: string }>();
+
+/** The room's presenter, as `ws` should hear it (`self`: it's them). */
+function presenterFor(roomId: number, ws: WebSocket) {
+  const p = presenters.get(roomId);
+  const u = p && userMap.get(p.ws);
+  return {
+    type: "presenter",
+    roomId,
+    presenter: p && u ? { connId: u.connId, userId: u.userId, username: u.username, frameId: p.frameId, self: p.ws === ws } : null,
+  };
+}
+
+/** Tells everyone in the room who's presenting now. */
+function announcePresenter(roomId: number) {
+  roomMap.get(roomId)?.forEach((client) => send(client, presenterFor(roomId, client)));
+}
+
 // Send to everyone in a room except the sender. Nothing here is persisted.
 function relayToRoom(roomId: number, sender: WebSocket, payload: object) {
   const data = JSON.stringify(payload);
@@ -305,6 +326,11 @@ function announceLeave(ws: WebSocket, roomId: number) {
   relayToRoom(roomId, ws, { type: "cursor-leave", connId: user.connId });
   relayToRoom(roomId, ws, { type: "presence-leave", connId: user.connId });
   user.viewports.delete(roomId);
+  // Gone while presenting: the presentation ends for everyone.
+  if (presenters.get(roomId)?.ws === ws) {
+    presenters.delete(roomId);
+    announcePresenter(roomId);
+  }
 }
 
 // Debounce timers and latest move messages per shape id
@@ -466,6 +492,8 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       const roomId = Number(parsedData.roomId);
       if (!connection.rooms.has(roomId)) return;
       send(ws, { type: "presence", roomId, users: presenceOf(roomId, ws) });
+      // Joining mid-presentation: follow it from the frame on show.
+      if (presenters.has(roomId)) send(ws, presenterFor(roomId, ws));
       return;
     }
     if (parsedData.type === "viewport") {
@@ -485,6 +513,24 @@ wss.on("connection", (ws: WebSocket, request: IncomingMessage) => {
       if (!ok) return;
       connection.viewports.set(roomId, v);
       relayToRoom(roomId, ws, { type: "viewport", connId: connection.connId, ...v });
+      return;
+    }
+
+    // --- Presenting: anyone in the room, viewers too (it changes nothing) ---
+    // `frameId` starts presenting, or moves to that frame; null stops. A new
+    // presenter takes over from the last one.
+    if (parsedData.type === "present") {
+      const roomId = Number(parsedData.roomId);
+      if (!connection.rooms.has(roomId)) return;
+      const frameId = parsedData.frameId;
+      if (frameId === null) {
+        if (presenters.get(roomId)?.ws !== ws) return;
+        presenters.delete(roomId);
+      } else {
+        if (typeof frameId !== "string" || !frameId || frameId.length > ID_MAX) return;
+        presenters.set(roomId, { ws, frameId });
+      }
+      announcePresenter(roomId);
       return;
     }
 
