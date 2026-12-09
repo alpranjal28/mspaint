@@ -766,10 +766,12 @@ in `turbo.json`.
 Firefox. WebKit isn't in the run yet: it needs the Playwright Ubuntu
 dependencies, so try it in CI or the Playwright Docker image first.
 
-- `tests/a11y/`: axe-core checks (WCAG 2.2 A and AA) on every page. Issues
-  found by the first audit and not fixed yet are listed in `KNOWN_ISSUES`
-  with the reason; anything new fails, and a last test fails once a listed
-  issue is fixed, so the list stays honest. Remove the entry when you fix one.
+- `tests/a11y/`: axe-core checks (WCAG 2.2 A and AA) on every page. Any
+  violation fails. The first audit's four (contrast of the primary button and
+  faint text, the copy-code buttons' names, the toolbar's 16px menu arrows)
+  are fixed, so `KNOWN_ISSUES` is empty. To accept one for a while, add it
+  there with the reason; a last test fails once it's fixed, so the list stays
+  honest.
 - `tests/api/`: HTTP and WebSocket behaviour without a browser: tokens
   (`auth`), join approval and removal (`approval`), what an outsider
   can't do (`isolation`), and the HTTP and WebSocket limits (`rate-limits`).

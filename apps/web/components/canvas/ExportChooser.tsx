@@ -58,7 +58,7 @@ export function ExportChooser({ onExport }: { onExport: (f: ExportFormat) => voi
         title="Export as PNG, SVG or PDF"
         aria-haspopup="menu"
         aria-expanded={!!at}
-        className="-ml-1 flex h-10 w-5 shrink-0 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+        className="flex h-10 w-6 shrink-0 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/10 hover:text-white"
       >
         <ChevronDown className="h-3.5 w-3.5" strokeWidth={2.5} />
       </button>

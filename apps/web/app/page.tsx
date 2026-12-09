@@ -244,7 +244,7 @@ function HeroCanvas() {
           </svg>
 
           <Cursor className="left-[58%] top-[62%]" color="bg-cobalt" name="Jo" />
-          <Cursor className="left-[22%] top-[30%] [animation-delay:1s]" color="bg-vermilion" name="Ari" />
+          <Cursor className="left-[22%] top-[30%] [animation-delay:1s]" color="bg-vermilion-dark" name="Ari" />
         </div>
       </div>
       <div className="absolute -bottom-5 -left-5 -z-10 h-full w-full rounded-2xl border-2 border-ink bg-mint" />

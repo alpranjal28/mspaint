@@ -40,7 +40,7 @@
       disabled:cursor-not-allowed disabled:opacity-50 disabled:active:translate-x-0 disabled:active:translate-y-0;
   }
   .btn-primary {
-    @apply btn bg-vermilion text-white shadow-hard-sm hover:bg-vermilion-dark hover:-translate-y-px hover:shadow-hard;
+    @apply btn bg-vermilion-dark text-white shadow-hard-sm hover:bg-vermilion-deep hover:-translate-y-px hover:shadow-hard;
   }
   .btn-secondary {
     @apply btn bg-paper-card text-ink shadow-hard-sm hover:bg-sun-light hover:-translate-y-px hover:shadow-hard;

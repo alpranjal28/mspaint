@@ -305,7 +305,7 @@ function CommentRow({
           <button
             type="button"
             onClick={() => onDelete().catch((e) => setError(e instanceof Error ? e.message : "Couldn't delete it"))}
-            className="rounded-md bg-vermilion px-2 py-0.5 font-semibold text-white"
+            className="rounded-md bg-vermilion-dark px-2 py-0.5 font-semibold text-white"
           >
             Delete
           </button>
@@ -374,7 +374,7 @@ function ThreadCard({
           {gone ? "Deleted shape" : where}
         </button>
         {fresh && (
-          <span className="shrink-0 rounded-full bg-vermilion px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
+          <span className="shrink-0 rounded-full bg-vermilion-dark px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-white">
             Mentions you
           </span>
         )}

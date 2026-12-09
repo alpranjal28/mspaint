@@ -26,10 +26,10 @@ in components. The canvas palette is the one exception (see
 | `paper-card` | `#FFFDF8` | Cards, inputs, secondary buttons |
 | `ink` | `#1B1A1F` | Text, borders, shadows |
 | `ink-soft` | `#4A4752` | Secondary text |
-| `ink-faint` | `#8C8794` | Hints, empty states, placeholder copy |
+| `ink-faint` | `#6E6976` | Hints, empty states, placeholder copy (4.7:1 on paper) |
 | `slate-canvas` | `#17161B` | Drawing canvas background |
 | `slate-panel` | `#222128` | Floating canvas toolbars |
-| `vermilion` / `-dark` / `-light` | `#F0532D` / `#D23F1C` / `#FDE3DA` | Primary action, emphasis, errors |
+| `vermilion` / `-dark` / `-deep` / `-light` | `#F0532D` / `#B8341A` / `#9A2B15` / `#FDE3DA` | Primary action, emphasis, errors |
 | `cobalt` / `-light` | `#2F5BFF` / `#DCE4FF` | Focus ring, links to info |
 | `sun` / `-light` | `#FFC53D` / `#FFF1CC` | Highlights, active tool, pending/attention |
 | `mint` / `-light` | `#1FB58F` / `#D5F4EB` | Success, "live", approved |
@@ -94,7 +94,7 @@ utilities; don't re-create them.
 | Class | What it is |
 | --- | --- |
 | `.btn` | Base: `rounded-xl border-2 border-ink`, flex with gap, press-in on active, disabled at 50% opacity. You rarely use it alone. |
-| `.btn-primary` | Vermilion fill, white text, `shadow-hard-sm`. At most **one per view**. |
+| `.btn-primary` | `vermilion-dark` fill (hover `-deep`), white text, `shadow-hard-sm`. At most **one per view**. |
 | `.btn-secondary` | `paper-card` fill, hover `sun-light`. The default for other actions. |
 | `.btn-ghost` | No border or shadow; hover tint. For Cancel, Keep, and header links. |
 | `.btn-danger` | Ink fill, hover `vermilion-dark`. For destructive confirms only. |
@@ -207,7 +207,7 @@ chrome floats on top.
 - **Top bar lanes (sm and up):** Rooms button on the left, tools in their
   own lane (`left-20 lg:left-36`, `right-6 xl:right-56`), people on the
   right (beside the tools from xl, below them before). The tools never run
-  under either; tool labels show only from 1640px, where the labelled bar
+  under either; tool labels show only from 1680px, where the labelled bar
   fits. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
 - **Hidden duplicates:** desktop and mobile toolbars are separate trees
   toggled with `sm:hidden` and `hidden sm:flex`.
@@ -645,6 +645,12 @@ not shadow browser essentials (`Ctrl+R`, `Ctrl+L`, `Ctrl+T`, and so on).
 - Decorative SVGs and shapes get `aria-hidden`.
 - Text on `paper` uses `ink` or `ink-soft`. Use `ink-faint` only for
   non-essential hints.
+- Small text needs 4.5:1 against its background (WCAG AA), and the a11y specs
+  check it. White text goes on `vermilion-dark` or `-deep`, never on plain
+  `vermilion` (3.5:1): keep that for fills, borders, dots and large display
+  type. `.btn-primary` is `vermilion-dark`, hovering to `-deep`.
+- Anything clickable is at least 24px in both directions (WCAG 2.2 target
+  size), menu arrows beside a tool included.
 
 ## Don'ts
 

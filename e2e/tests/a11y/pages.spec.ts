@@ -11,32 +11,13 @@ import { gotoCanvas, signInContext } from "../../lib/canvas";
 const WCAG = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
 /**
- * Violations found by the first audit and not fixed yet. Each is matched by
- * rule and element, so the tests still fail on anything new. When one is
- * fixed, remove its entry: the last test fails until you do.
+ * Violations accepted for now, each matched by rule and element so anything
+ * new still fails. Empty: the first audit's four (contrast on the primary
+ * button and faint text, the copy-code buttons' names, the toolbar's menu
+ * arrows) are fixed. An entry needs a reason; remove it once it's fixed (the
+ * last test fails until you do).
  */
-const KNOWN_ISSUES: { rule: string; target: RegExp; why: string }[] = [
-  {
-    rule: "color-contrast",
-    target: /btn-primary|ml-3\.rounded-md/,
-    why: "White on vermilion (#f0532d) is 3.5:1; 14px text needs 4.5:1 (primary buttons, the landing page's cursor name tags).",
-  },
-  {
-    rule: "color-contrast",
-    target: /mt-0\\\.5|tracking-wider/,
-    why: "ink-faint (#8c8794) on paper is 3.4:1 (room dates, code labels).",
-  },
-  {
-    rule: "label-content-name-mismatch",
-    target: /Copy the (can edit|view only) code/,
-    why: "The copy-code buttons' accessible name doesn't contain their visible text.",
-  },
-  {
-    rule: "target-size",
-    target: /More (lines|pens|shapes)|-ml-1/,
-    why: "Toolbar menu arrows are 16-20px wide; WCAG 2.2 wants 24px.",
-  },
-];
+const KNOWN_ISSUES: { rule: string; target: RegExp; why: string }[] = [];
 
 /**
  * Runs axe. Returns new violations, one line per element so a failure reads

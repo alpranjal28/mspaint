@@ -11,7 +11,7 @@ test("the top bar's back button, tools and people never overlap", async ({ page 
   peers.forEach((p) => p.send({ type: "subscribe", roomId: room.id }));
   await signInContext(page.context(), user);
 
-  for (const width of [640, 768, 1024, 1280, 1440, 1639, 1640, 1920, 2560]) {
+  for (const width of [640, 768, 1024, 1280, 1440, 1679, 1680, 1920, 2560]) {
     await page.setViewportSize({ width, height: 800 });
     await gotoCanvas(page, room.id);
     await expect(page.getByRole("group", { name: "People in this room" }).getByRole("button").first()).toBeVisible();

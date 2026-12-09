@@ -38,13 +38,13 @@ export function ToolButton({
       {badge > 0 && (
         <span
           data-badge
-          className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-vermilion px-1 text-[10px] font-bold leading-none text-white ring-2 ring-slate-panel"
+          className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-vermilion-dark px-1 text-[10px] font-bold leading-none text-white ring-2 ring-slate-panel"
         >
           {badge > 9 ? "9+" : badge}
         </span>
       )}
       {/* Only where the labelled bar fits between Rooms and the people list. */}
-      {showLabel && <span className="hidden min-[1640px]:inline">{def.label}</span>}
+      {showLabel && <span className="hidden min-[1680px]:inline">{def.label}</span>}
     </button>
   );
 }
@@ -126,10 +126,10 @@ export function ToolGroup({
         aria-label={def.label}
         aria-keyshortcuts={def.shortcut}
         aria-pressed={active}
-        className="flex h-9 items-center gap-1.5 pl-2 pr-0.5 text-sm font-medium"
+        className="flex h-9 items-center gap-1.5 pl-2 pr-0 text-sm font-medium"
       >
         <Icon className="h-4 w-4" strokeWidth={2.25} />
-        {showLabel && <span className="hidden min-[1640px]:inline">{def.label}</span>}
+        {showLabel && <span className="hidden min-[1680px]:inline">{def.label}</span>}
       </button>
       <button
         type="button"
@@ -138,7 +138,8 @@ export function ToolGroup({
         title={`More ${group.label.toLowerCase()}`}
         aria-haspopup="menu"
         aria-expanded={!!menu}
-        className={`flex h-9 w-4 items-center justify-center rounded-r-lg ${active ? "text-ink/70" : "text-white/40"}`}
+        // 24px wide: the smallest target WCAG 2.2 allows.
+        className={`flex h-9 w-6 items-center justify-center rounded-r-lg ${active ? "text-ink/70" : "text-white/40"}`}
       >
         <ChevronDown className="h-3 w-3" strokeWidth={2.5} />
       </button>

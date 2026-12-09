@@ -650,7 +650,7 @@ export default function Canvas({
             role={uploads.error ? "alert" : "status"}
             aria-label="Images"
             className={`pointer-events-auto flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium shadow-2xl shadow-black/40 ${
-              uploads.error ? "bg-vermilion text-white" : "border border-white/10 bg-slate-panel/95 text-white/80"
+              uploads.error ? "bg-vermilion-dark text-white" : "border border-white/10 bg-slate-panel/95 text-white/80"
             }`}
           >
             {uploads.error ? (
