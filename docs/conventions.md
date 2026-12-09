@@ -734,8 +734,9 @@ clear message if web, the HTTP API or Postgres isn't up.
 
 ```sh
 pnpm dev:local                              # in another terminal
-npx playwright install chromium             # once per machine (run inside e2e/)
-pnpm test:e2e                               # everything, 3 workers, ~2 min
+npx playwright install chromium firefox     # once per machine (run inside e2e/)
+pnpm test:e2e                               # everything, 3 workers, ~3 min
+pnpm test:e2e --project=chromium            # skip the Firefox smoke run
 pnpm test:e2e tests/canvas/text.spec.ts     # one file; any Playwright flag works
 pnpm test:e2e --ui                          # watch and debug
 ```
@@ -749,12 +750,26 @@ pull request, in two jobs:
 - **End-to-end tests:** `pnpm dev:local` exactly as on a dev machine (it
   makes its own `.env.dev`; `DATABASE_URL` is set for the compose
   database), the pages warmed up, then `pnpm test:e2e` with `CI=true`: one
-  worker, one retry, about 5 minutes. On failure, the Playwright traces and
+  worker, one retry, about 7 minutes. On failure, the Playwright traces and
   the stack's log are kept as the `e2e-report` artifact for a week.
+- **Publish the test report** (pushes to `main` only): the HTML report from
+  the e2e job, pass or fail, goes to GitHub Pages at
+  <https://alpranjal28.github.io/mspaint/>. It only ever contains throwaway
+  accounts from the runner's own database. Needs Pages set to "GitHub
+  Actions" in the repo settings.
 
 A new server env var a test relies on goes in the workflow too, as well as
 in `turbo.json`.
 
+**Browsers.** Every test runs in Chromium. The smoke set (`SMOKE` in
+`playwright.config.ts`: sign-in and the core canvas features) also runs in
+Firefox. WebKit isn't in the run yet: it needs the Playwright Ubuntu
+dependencies, so try it in CI or the Playwright Docker image first.
+
+- `tests/a11y/`: axe-core checks (WCAG 2.2 A and AA) on every page. Issues
+  found by the first audit and not fixed yet are listed in `KNOWN_ISSUES`
+  with the reason; anything new fails, and a last test fails once a listed
+  issue is fixed, so the list stays honest. Remove the entry when you fix one.
 - `tests/api/`: HTTP and WebSocket behaviour without a browser: tokens
   (`auth`), join approval and removal (`approval`), what an outsider
   can't do (`isolation`), and the HTTP and WebSocket limits (`rate-limits`).

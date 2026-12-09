@@ -1,5 +1,6 @@
 # Every push and pull request: the build and type checks, then the e2e
 # suite against the full local stack (pnpm dev:local), as on a dev machine.
+# On main, the e2e HTML report is published to GitHub Pages.
 name: CI
 
 on:
@@ -44,6 +45,8 @@ jobs:
     name: End-to-end tests
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    outputs:
+      report: ${{ steps.report.outcome }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -52,8 +55,8 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - name: Install Chromium for Playwright
-        run: pnpm --filter e2e exec playwright install --with-deps chromium
+      - name: Install Chromium and Firefox for Playwright
+        run: pnpm --filter e2e exec playwright install --with-deps chromium firefox
 
       # Creates .env.dev, starts Postgres, runs the migrations, then the web
       # app, HTTP API and WS server in dev mode.
@@ -88,3 +91,33 @@ jobs:
             e2e/test-results/
             stack.log
           retention-days: 7
+
+      # Pass or fail, main's report goes to GitHub Pages (the next job).
+      # It holds only throwaway CI accounts on this runner's own database.
+      - name: Package the report for GitHub Pages
+        id: report
+        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main' && hashFiles('e2e/playwright-report/index.html') != ''
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: e2e/playwright-report/
+
+  report:
+    name: Publish the test report
+    needs: e2e
+    if: always() && needs.e2e.outputs.report == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: write
+      id-token: write
+    # One deploy at a time; a newer one waits rather than cancelling.
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deploy
+        uses: actions/deploy-pages@v4
