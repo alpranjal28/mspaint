@@ -45,3 +45,6 @@ dist/
 **/docker-compose*
 !deploy/docker-compose.yml
 **/*.tsbuildinfo
+# k6 load tests
+loadtest/k6/.seed.json
+loadtest/k6/results/

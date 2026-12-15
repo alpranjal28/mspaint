@@ -517,6 +517,13 @@ suite (or its teardown) afterwards to delete them. Results go to
 `.bench/` (git-ignored). To compare with an older version, build it and
 copy its `dist` to `.bench/baseline`.
 
+**k6:** [`loadtest/k6/`](../loadtest/k6/README.md) points k6 at a running
+stack. `ws-draw.js` runs rooms of clients drawing and moving cursors, and
+measures draw confirmation, unconfirmed (dropped) draws and cursor relay.
+`http-shapes.js` opens boards seeded by `seed-shapes.mjs` (1k to 50k shapes)
+through `GET /room/:id/shapes`. `cleanup.mjs` deletes its accounts. Don't run
+either against production.
+
 - **Connecting:** `ws://localhost:8080?token=<access JWT>`. An invalid or
   missing token closes the connection immediately.
 - **Messages:** every message is JSON with a `type`. Malformed frames are
