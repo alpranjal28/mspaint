@@ -160,7 +160,7 @@ test("offline: old versions' files don't pile up", async ({ page }) => {
   }
 });
 
-test("offline: the way out removes the worker and what it kept, not the drawing", async ({ page }) => {
+test("offline: the way out removes the worker and what it kept, not the drawing", async ({ page, context }) => {
   await visit(page);
   await page.keyboard.press("r");
   await drag(page, [300, 250], [450, 400]);
@@ -170,7 +170,11 @@ test("offline: the way out removes the worker and what it kept, not the drawing"
   await page.goto(s.url.replace("/draw", "/"));
   s.down = true;
   s.server.closeAllConnections();
-  await expect(page.goto(s.url)).rejects.toThrow(); // nothing answers for it any more
+  // Nothing answers for it any more. In a tab of its own: the browser's error
+  // page can come late, and would interrupt the next load.
+  const tab = await context.newPage();
+  await expect(tab.goto(s.url)).rejects.toThrow();
+  await tab.close();
   s.down = false;
   await page.goto(s.url);
   await settled(page);
