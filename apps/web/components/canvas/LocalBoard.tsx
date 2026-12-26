@@ -5,7 +5,7 @@ import type { LocalConnection, SaveProblem } from "../../draw/localConnection";
 import { Modal } from "../ui/Modal";
 import { changes, type SyncState } from "./ConnectionBanner";
 
-function useProblem(conn: LocalConnection): SaveProblem | null {
+export function useProblem(conn: LocalConnection): SaveProblem | null {
   const [problem, setProblem] = useState(conn.problem);
   useEffect(() => {
     const read = () => setProblem(conn.problem);
@@ -81,9 +81,36 @@ export function LocalStatus({
         </span>
         <span className="hidden wider:inline">{label}</span>
       </button>
-      {/* Outside the bar, whose blur would otherwise trap a fixed dialog in it. */}
-      {open && createPortal(<AboutBoard conn={conn} onClose={close} />, document.body)}
+      {open && <AboutBoard conn={conn} onClose={close} />}
     </>
+  );
+}
+
+/**
+ * A dialog over the board. Keys stay in it: on the board, Delete and the
+ * letters do things. In a portal, as the bars' blur would trap it in them.
+ */
+export function BoardDialog({
+  title,
+  onClose,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  children: React.ReactNode;
+}) {
+  return createPortal(
+    <div
+      onKeyDown={(e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") onClose();
+      }}
+    >
+      <Modal open onClose={onClose} title={title}>
+        {children}
+      </Modal>
+    </div>,
+    document.body
   );
 }
 
@@ -106,14 +133,7 @@ function AboutBoard({ conn, onClose }: { conn: LocalConnection; onClose: () => v
   };
 
   return (
-    // Keys stay in here: on the board, Delete and the letters do things.
-    <div
-      onKeyDown={(e) => {
-        e.stopPropagation();
-        if (e.key === "Escape") onClose();
-      }}
-    >
-      <Modal open onClose={onClose} title="Saved on this device">
+    <BoardDialog onClose={onClose} title="Saved on this device">
         <div ref={body} tabIndex={-1} className="focus:outline-none">
           <p className="text-ink-soft">
             This board lives in this browser. It isn’t sent to us, and it won’t show up on your other devices.
@@ -121,7 +141,7 @@ function AboutBoard({ conn, onClose }: { conn: LocalConnection; onClose: () => v
           <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm text-ink-soft">
             <li>It isn’t encrypted: anyone using this browser profile can open it.</li>
             <li>Clearing this site’s data deletes it. Safari may also clear it after about a week without a visit.</li>
-            <li>To draw with other people, sign in and open a room.</li>
+            <li>To draw with other people, share a copy as a room.</li>
           </ul>
           <div className="mt-6 flex flex-wrap items-center gap-2">
             {confirm ? (
@@ -153,7 +173,6 @@ function AboutBoard({ conn, onClose }: { conn: LocalConnection; onClose: () => v
             )}
           </div>
         </div>
-      </Modal>
-    </div>
+    </BoardDialog>
   );
 }

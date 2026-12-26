@@ -62,10 +62,20 @@ export async function refreshAccessToken(): Promise<boolean> {
   }
 }
 
-/** Only allow same-site relative paths as post-auth destinations. */
+/**
+ * Only allow same-site paths as post-auth destinations. The browser's own
+ * parser decides, not the text: it reads "/\\evil.com" and "/<tab>/evil.com"
+ * as other sites too. Returns the full URL, so nothing is parsed differently
+ * the second time.
+ */
 export function safeNext(next: string | null | undefined, fallback = "/room") {
-  if (!next || !next.startsWith("/") || next.startsWith("//")) return fallback;
-  return next;
+  if (!next?.startsWith("/")) return fallback;
+  try {
+    const url = new URL(next, window.location.origin);
+    return url.origin === window.location.origin ? url.href : fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 function currentPath() {

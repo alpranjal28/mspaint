@@ -7,6 +7,7 @@ import { startPurge } from "./purge.js";
 import { auth } from "./routes/auth.js";
 import { comments } from "./routes/comments.js";
 import { images } from "./routes/images.js";
+import { IMPORT_PATH, importRoom } from "./routes/import.js";
 import { members } from "./routes/members.js";
 import { rooms } from "./routes/rooms.js";
 
@@ -28,7 +29,10 @@ const allowedOrigins = (process.env.CORS_ORIGINS ?? "http://localhost:3000,http:
 // real work (the body isn't even parsed yet).
 app.use(cors({ origin: allowedOrigins, credentials: true }));
 app.use(perIpLimit(limits.requestsIp));
-app.use(express.json());
+// A shared board is bigger than any other body: its route parses it itself,
+// once it knows who's asking.
+const json = express.json();
+app.use((req, res, next) => (req.path === IMPORT_PATH ? next() : json(req, res, next)));
 app.use(cookieParser());
 
 app.get("/", (_req, res) => {
@@ -39,6 +43,7 @@ app.get("/", (_req, res) => {
 // Order matters only for /room/join, which rooms registers before /room/:roomId.
 app.use(auth);
 app.use(rooms);
+app.use(importRoom);
 app.use(comments);
 app.use(members);
 app.use(images);

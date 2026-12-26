@@ -13,6 +13,7 @@
   "dependencies": {
     "@hookform/resolvers": "^5.1.1",
     "@repo/backend-common": "workspace:*",
+    "@repo/common": "workspace:*",
     "@repo/ui": "workspace:*",
     "@repo/db-config": "workspace:*",
     "axios": "^1.8.4",

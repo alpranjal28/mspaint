@@ -57,3 +57,83 @@ export const MentionsReadBody = z.object({
   commentIds: z.array(z.string().max(64)).max(1000).optional(),
 });
 export const ImageParams = RoomParams.extend({ imageId: z.string().uuid("Invalid image ID") });
+
+// --- Sharing a local board: POST /rooms/import ---
+// The web app runs the same checks first, to leave out what would be refused.
+
+/** Limits on one shared board. */
+export const IMPORT_MAX_SHAPES = 5_000;
+export const IMPORT_MAX_BYTES = 5 * 1024 * 1024;
+/** One shape, as stored: the most the live server takes in a message. */
+export const IMPORT_SHAPE_MAX_BYTES = 1024 * 1024;
+
+// JSON has no NaN or Infinity (they arrive as null), but it does have 1e999.
+const coord = z.number().finite().min(-1e9).max(1e9);
+const shapeId = z.string().min(1).max(100);
+const label = z.string().max(100_000).optional();
+/** Only plain hex, as the palette has. */
+const colour = z.string().regex(/^#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/, "Not a colour");
+
+/** Mirrors `Shapes` in apps/web/draw/http.ts: a new field there goes here too, or sharing drops it. */
+const Shape = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("rect"),
+    x: coord,
+    y: coord,
+    width: coord,
+    height: coord,
+    kind: z.enum(["rounded", "diamond", "triangle", "sticky", "frame", "image"]).optional(),
+    label,
+    imageId: z.string().uuid().optional(),
+  }),
+  z.object({ type: z.literal("ellipse"), x: coord, y: coord, rx: coord, ry: coord, label }),
+  z.object({
+    type: z.literal("line"),
+    x: coord,
+    y: coord,
+    x2: coord,
+    y2: coord,
+    arrowEnd: z.boolean().optional(),
+    startBind: shapeId.optional(),
+    endBind: shapeId.optional(),
+  }),
+  z.object({
+    type: z.literal("pencil"),
+    points: z.array(z.object({ x: coord, y: coord })).min(1).max(50_000),
+    highlight: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("text"),
+    x: coord,
+    y: coord,
+    text: z.string().max(100_000),
+    fontSize: z.number().positive().max(100_000),
+  }),
+]);
+
+/**
+ * One shape of a shared board. Unknown fields are dropped, and it's always
+ * stored as a "draw", whatever the client last did to it.
+ */
+export const ImportShape = z
+  .object({
+    id: shapeId,
+    shape: Shape,
+    color: colour.optional(),
+    strokeWidth: z.number().min(0).max(10_000).optional(),
+    fill: z.enum(["none", "solid", "hatch", "rough", "scribble"]).optional(),
+    fillColor: colour.optional(),
+    z: coord.optional(),
+    group: shapeId.optional(),
+    timestamp: z.number().finite(),
+  })
+  .transform((s) => ({ ...s, function: "draw" as const }));
+export type ImportShape = z.infer<typeof ImportShape>;
+
+export const ImportBody = z.object({
+  name: z.string().trim().min(3).max(20),
+  shapes: z
+    .array(ImportShape)
+    .max(IMPORT_MAX_SHAPES, `A room can start with at most ${IMPORT_MAX_SHAPES} shapes`)
+    .refine((all) => new Set(all.map((s) => s.id)).size === all.length, "Two shapes have the same id"),
+});

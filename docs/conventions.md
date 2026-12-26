@@ -104,8 +104,24 @@ read `localStorage` or call the API with raw axios outside of it.
 - **Redirects:**
   - `redirectToAuth()` picks signin if a username is stored, otherwise signup.
   - Always pass `next` through `safeNext()`, which only allows same-site paths.
+    It asks the URL parser, not the text: browsers read `/\evil.com` as
+    another site.
 - **Errors:** `errorMessage(err, "fallback copy")` turns any error into
   user-facing text.
+
+### Security policy (CSP)
+
+[`middleware.ts`](../apps/web/middleware.ts) sends a Content-Security-Policy
+with every page. Scripts need the response's nonce, and pages may only
+connect to our own API and live server.
+
+- An inline `<script>` needs `nonce` (from the `x-nonce` request header, as
+  in `layout.tsx`). Avoid adding any. Inline event handlers never run.
+- A new outside service (fonts, analytics, an image host) must be added to
+  the policy, or the browser blocks it.
+- Pages are rendered per request, not prebuilt, as the nonce is new each time.
+- Dev allows more (eval, the hot-reload socket), so check policy changes on
+  a production build. `e2e/tests/a11y/csp.spec.ts` covers every page.
 
 ### Components
 
@@ -203,6 +219,15 @@ A board with no account, kept in the browser. It is never sent to the server.
 - **Copy and paste:** clipboard JSON from here has `room: 0` (`LOCAL_ROOM`).
   Pasted in a room, pictures are read from this browser and uploaded there.
   A room's pictures can't be pasted here, as that needs the server.
+- **Sharing** (`draw/share.ts`, `ShareBoard.tsx`) copies the board into a new
+  room. Nothing goes out before the dialog's Share button: opening it, or
+  coming back from signing in (`/draw?share=1`, a fixed address), only shows
+  what would go. The client checks each shape with the server's own schema
+  (`ImportShape` in `@repo/common`) and leaves out damaged ones, gives each
+  picture a new id (an image id belongs to one room for good), makes the room
+  with `POST /rooms/import`, then uploads the pictures one by one. Retry
+  sends only those still missing. **A new shape field goes in `ImportShape`
+  too**, or sharing drops it.
 - Signing in or out does nothing to it. It isn't encrypted; the board's
   dialog says so and has **Delete board**.
 
@@ -456,6 +481,7 @@ send cursors, the laser and their viewport.
 | `POST /signup`, `POST /signin` | anyone | Returns `{ token, username }` and sets the refresh cookie. Sign-in failures are always `401` "Wrong email or password". |
 | `POST /refresh-token`, `POST /logout` | cookie | Rotate or clear the session |
 | `POST /room` | user | Create a room (you become its owner) |
+| `POST /rooms/import` | user | A shared local board: `{ name, shapes }` becomes a new room, all of it or nothing. Answers `201 { room: { id, slug, shareCode, viewCode } }`. Every shape must fit `ImportShape`; unknown fields are dropped. `400` bad board or over 5,000 shapes, `409` name taken, `413` over 5 MB, or 1 MB for one shape. It has its own body parser, after auth; every other route takes 100 KB. |
 | `POST /room/join` | user | Request to join by share code or view code: creates a **pending** request with the code's `role` (also returned). Asking again with the other code while pending switches the role. If you were denied less than 10 minutes ago, returns `429`. |
 | `GET /rooms` | user | Owned and joined rooms, with `status`, `role`, `pendingCount`, `memberCount`. Owners also get `shareCode` and `viewCode` (older rooms get a `viewCode` here on first read). |
 | `GET /room/:roomId?before=&limit=` | member | Every stored row, erased ones included, newest first, a page at a time: `{ messages, next }`. Pass `next` as `before` for the following (older) page; `null` means that was the last. `limit` defaults to 1000, at most 5000. Tests and tools only; the canvas loads `/shapes`. |
@@ -491,6 +517,7 @@ minutes."
 | `POST /signup` | 5 per hour | IP |
 | `POST /refresh-token` | 60 per 15 min | IP |
 | `POST /room/join` | 20 per 15 min | user |
+| `POST /rooms/import` | 10 per hour, and 30 tries (refused ones too) per 15 min | user |
 | `POST` / `PUT /room/:roomId/images…` | 60 per 15 min | user |
 | **Every request** (`perIpLimit`, before body parsing) | 600 per minute | IP |
 | **New WebSocket connections** (`allowConnect` in the WS server, before the upgrade) | 60 per minute (refused with `429`) | IP |

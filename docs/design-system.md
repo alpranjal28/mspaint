@@ -380,7 +380,11 @@ a one-line hint), Present (when the room has frames), Theme (from `sm`; phones h
 - In place of "Live": a drive icon with a `mint` dot, "Saved on this device"
   (the words show from 1680px; phones have the button under Theme). The dot
   is `sun` for "Saving…" and "Not saved".
-- It opens a dialog saying where the board lives, that it isn't encrypted,
+- **Share** is a `sun` pill, top right where a room shows people. Its dialog
+  says what will be uploaded and who can open it, asks for a room name, then
+  shows both codes. Signed out, its button is "Sign in to share". Closing is
+  off while it uploads; a failure offers Retry.
+- The status button opens a dialog saying where the board lives, that it isn't encrypted,
   what can delete it, and **Delete board** (the two-step confirm).
 - When saving fails, a `sun` notice in the banner's place says why, how many
   changes are waiting, and what to do. If storage is blocked from the start,

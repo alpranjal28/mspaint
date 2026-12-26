@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { createRoom, signup } from "../../lib/api";
-import { gotoCanvas, settled, signInContext } from "../../lib/canvas";
+import { drag, gotoCanvas, settled, signInContext } from "../../lib/canvas";
 
 // Automated accessibility checks (axe-core, WCAG 2.2 A and AA rules) on every
 // page. axe catches roughly a third of real issues (contrast, names, roles,
@@ -98,6 +98,14 @@ for (const theme of ["dark", "light"]) {
     await expect(page.getByRole("button", { name: "Delete for good" })).toBeVisible();
     await page.waitForTimeout(700); // the dialog fades in: contrast is judged once it's there
     expect((await audit(page)).fresh, "dialog").toEqual([]);
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("r");
+    await drag(page, [300, 250], [400, 350]);
+    await page.evaluate(() => localStorage.setItem("token", "x")); // the form a signed-in person sees
+    await page.getByRole("button", { name: "Share", exact: true }).click();
+    await expect(page.getByLabel("Name the room")).toBeFocused();
+    await page.waitForTimeout(700);
+    expect((await audit(page)).fresh, "share dialog").toEqual([]);
   });
 }
 

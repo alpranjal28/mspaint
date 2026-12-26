@@ -1,5 +1,6 @@
 import "./globals.css";
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import { THEME_SCRIPT } from "../src/lib/themeScript";
 import { Caveat, Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
 
@@ -24,16 +25,19 @@ export const metadata: Metadata = {
     "A shared, infinite sketchbook. Open a room, send the code, and draw with your team in real time.",
 };
 
-export default function RootLayout({
+export default async function RootLayout({
   children,
 }: {
   children: React.ReactNode;
 }) {
+  // Reading it also renders pages per request, as the nonce must be new each time.
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
   return (
     // The script sets data-board before React loads, so the server's markup differs.
     <html lang="en" suppressHydrationWarning>
       <head>
-        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+        {/* Browsers hide the nonce from scripts, so React sees a difference. */}
+        <script nonce={nonce} suppressHydrationWarning dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
       <body
         className={`${display.variable} ${sans.variable} ${mono.variable} ${hand.variable} font-sans`}
