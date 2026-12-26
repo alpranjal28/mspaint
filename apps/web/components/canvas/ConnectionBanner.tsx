@@ -1,6 +1,6 @@
 import { Check, WifiOff } from "lucide-react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { type LinkState, type RoomConnection } from "../../draw/connection";
+import { type LinkState, type BoardConnection } from "../../draw/connection";
 import { Spinner } from "../ui/PageLoader";
 
 export type SyncState = { pending: number; stale: boolean; resyncing: boolean };
@@ -11,7 +11,7 @@ export const changes = (n: number) => (n === 1 ? "1 change" : `${n} changes`);
  * Says when the live link is down and what happens to edits meanwhile, then
  * confirms once it's back and everything is saved. Quiet while all is well.
  */
-export function ConnectionBanner({ conn, link, sync }: { conn: RoomConnection; link: LinkState; sync: SyncState }) {
+export function ConnectionBanner({ conn, link, sync }: { conn: BoardConnection; link: LinkState; sync: SyncState }) {
   const [now, setNow] = useState(() => Date.now());
   // "Back online" shows briefly after a drop, once nothing is left to save.
   const [recovered, setRecovered] = useState(false);

@@ -3,7 +3,7 @@ import { Tools } from "../components/canvas/tools";
 import { SvgContext, embeddedFonts } from "./svgContext";
 import { canvasToPdf } from "./pdf";
 
-import type { RoomConnection } from "./connection";
+import type { BoardConnection } from "./connection";
 
 import {
   type Fingerprint,
@@ -118,7 +118,6 @@ import {
 import { CLIPBOARD_TYPE, isTypingIn, PASTE_MAX_TEXT, readClipboardShapes } from "./clipboard";
 import {
   type Action,
-  loadShapes,
   parseStored,
   type Payload,
   type RectKind,
@@ -141,7 +140,7 @@ declare global {
 export class Game {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
-  private conn: RoomConnection;
+  private conn: BoardConnection;
   /** Shape writes not yet confirmed by the server (see Outbox). */
   private outbox = new Outbox(
     (text) => this.conn.send({ type: "chat", roomId: this.roomId, message: text }),
@@ -284,7 +283,7 @@ export class Game {
   constructor(
     canvas: HTMLCanvasElement,
     roomId: number,
-    conn: RoomConnection,
+    conn: BoardConnection,
     selectedTool: Tools,
     private startInteracting: () => void,
     private onStopInteracting: () => void,
@@ -299,7 +298,7 @@ export class Game {
     canvas.dataset.unsaved = "0";
     this.ctx = canvas.getContext("2d")!;
     this.conn = conn;
-    this.images = new ImageStore(roomId, {
+    this.images = new ImageStore(conn, {
       render: () => this.render(),
       stored: (imageId) => this.sendRaw({ type: "image-ready", roomId: this.roomId, imageId }),
       refused: (imageId) => this.dropImage(imageId),
@@ -344,7 +343,7 @@ export class Game {
    */
   private async init() {
     try {
-      await loadShapes(this.roomId, (page) => this.mergeLoaded(page), () => this.disposed);
+      await this.conn.loadShapes((page) => this.mergeLoaded(page), () => this.disposed);
     } catch (error) {
       console.log("Error loading shapes:", error);
     }
@@ -597,7 +596,7 @@ export class Game {
           }
         };
         if (stored !== undefined) restore(parseStored([stored])[0]);
-        else loadShapes(this.roomId).then((all) => restore(all.find((s) => s.id === message.id)), () => {});
+        else this.conn.loadShapes().then((all) => restore(all.find((s) => s.id === message.id)), () => {});
         break;
       }
     }
@@ -2908,7 +2907,7 @@ export class Game {
       await new Promise((r) => setTimeout(r, 100));
     }
     try {
-      this.reconcile(processShapes(await loadShapes(this.roomId)));
+      this.reconcile(processShapes(await this.conn.loadShapes()));
     } catch {
       // Couldn't load: keep what's on screen; the next rejoin tries again.
     }

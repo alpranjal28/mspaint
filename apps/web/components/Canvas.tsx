@@ -21,7 +21,8 @@ import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { type ExportFormat, Game, STICKY_DEFAULT_COLOR } from "../draw/Game";
 import { type FillStyle, markMentionsRead } from "../draw/http";
-import { type LinkState, type RoomConnection } from "../draw/connection";
+import type { BoardConnection, LinkState } from "../draw/connection";
+import { LocalConnection } from "../draw/localConnection";
 import { Spinner } from "./ui/PageLoader";
 import {
   DRAW_ITEMS,
@@ -46,6 +47,7 @@ import { ThemeChooser } from "./canvas/ThemeChooser";
 import { useTheme } from "../src/lib/theme";
 import { ActionButton, Divider, ZoomControls } from "./canvas/controls";
 import { PresenceList, type Follower, type PresenceUser } from "./canvas/PresenceList";
+import { LocalStatus, SaveProblemNotice } from "./canvas/LocalBoard";
 import { PANEL, TOOLBAR } from "./canvas/styles";
 import { changes, ConnectionBanner, type SyncState } from "./canvas/ConnectionBanner";
 
@@ -55,12 +57,19 @@ export default function Canvas({
   initialRole = "editor",
 }: {
   roomId: number;
-  /** The live link; it survives drops, so the canvas stays up while it reconnects. */
-  conn: RoomConnection;
+  /**
+   * The live link; it survives drops, so the canvas stays up while it
+   * reconnects. Or a LocalConnection, for the board kept in this browser:
+   * then everything about other people (comments, presence) is left out.
+   */
+  conn: BoardConnection;
   /** From the server's "subscribed"; it can change live ("role" messages). */
   initialRole?: "editor" | "viewer";
 }) {
   const [role, setRole] = useState(initialRole);
+  const local = conn instanceof LocalConnection ? conn : null;
+  // For the shortcut handler too, which is registered once.
+  const hasTool = (t: Tools) => !(conn.local && t === Tools.Comment);
   const readOnly = role === "viewer";
   // For the shortcut handler, which is registered once.
   const readOnlyRef = useRef(readOnly);
@@ -138,7 +147,8 @@ export default function Canvas({
   const [showResolved, setShowResolved] = useState(false);
   const [missingShapes, setMissingShapes] = useState<Set<string>>(new Set());
   // The room's comments, live, with an outbox for writes (see useComments).
-  const room = useComments(roomId, conn, link, (id) => !!gameRef.current?.unsavedShape(id));
+  // A local board has none, and must not ask the server: its link never opens here.
+  const room = useComments(roomId, conn, conn.local ? "connecting" : link, (id) => !!gameRef.current?.unsavedShape(id));
   const { comments, unread, setUnread } = room;
   const commentsRef = useRef(room);
   commentsRef.current = room;
@@ -182,7 +192,7 @@ export default function Canvas({
     const url = URL.createObjectURL(file.blob);
     const a = document.createElement("a");
     a.href = url;
-    a.download = `draw-app-room-${roomId}${slug ? `-${slug}` : ""}.${format}`;
+    a.download = `draw-app-${conn.local ? "board" : `room-${roomId}`}${slug ? `-${slug}` : ""}.${format}`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
@@ -243,7 +253,7 @@ export default function Canvas({
         return;
       }
       const tool = TOOL_BY_KEY.get(e.key.toLowerCase());
-      if (tool && readOnlyRef.current && !VIEW_TOOLS.has(tool)) return;
+      if (tool && ((readOnlyRef.current && !VIEW_TOOLS.has(tool)) || !hasTool(tool))) return;
       if (tool) {
         e.preventDefault();
         setSelectedTool(tool);
@@ -322,6 +332,7 @@ export default function Canvas({
     game?.setReadOnly(readOnly);
     if (readOnly) setSelectedTool((t) => (VIEW_TOOLS.has(t) ? t : Tools.Hand));
   }, [game, readOnly]);
+  const drawItems = DRAW_ITEMS.filter((i) => isGroup(i) || hasTool(i.tool));
   const allowed = (defs: ToolDef[]) => (readOnly ? defs.filter((d) => VIEW_TOOLS.has(d.tool)) : defs);
   const viewOnlyBadge = readOnly && (
     <span
@@ -449,6 +460,7 @@ export default function Canvas({
     return () => clearTimeout(t);
   }, [leaveArmed]);
 
+  const back = local ? "Back to the home page" : "Back to rooms";
   const fade = presenting
     ? "pointer-events-none invisible opacity-0"
     : isInteracting
@@ -492,10 +504,10 @@ export default function Canvas({
         style={{ touchAction: "none" }}
       />
 
-      {/* Back to rooms */}
+      {/* Back to rooms (from a local board, to the front page: rooms need an account) */}
       <div className={`fixed left-4 top-4 z-30 transition-opacity duration-200 sm:left-6 sm:top-6 ${fade}`}>
         <Link
-          href="/room"
+          href={local ? "/" : "/room"}
           onClick={(e) => {
             if (!(sync.pending + room.unsaved) || leaveArmed) return;
             e.preventDefault();
@@ -505,11 +517,11 @@ export default function Canvas({
           className={`${PANEL} h-[46px] px-3 py-0 text-sm font-medium ${
             leaveArmed ? "text-mark-sun" : "text-chalk/80 hover:text-chalk"
           }`}
-          aria-label={leaveArmed ? "Leave without saving" : "Back to rooms"}
-          title="Back to rooms"
+          aria-label={leaveArmed ? "Leave without saving" : back}
+          title={back}
         >
           <ArrowLeft className="h-4 w-4" />
-          <span className="hidden lg:inline">Rooms</span>
+          <span className="hidden lg:inline">{local ? "Home" : "Rooms"}</span>
         </Link>
         {/* Below the button, not in it: a wider button would run under the tools. */}
         {leaveArmed && (
@@ -559,7 +571,7 @@ export default function Canvas({
             </>
           ) : (
             <>
-              {DRAW_ITEMS.map((i) => item(i))}
+              {drawItems.map((i) => item(i))}
               <Divider />
               {SHAPE_ITEMS.map((i) => item(i))}
             </>
@@ -585,6 +597,7 @@ export default function Canvas({
           )}
           <Divider vertical />
           <ThemeChooser />
+          {local && <LocalStatus conn={local} sync={sync} />}
         </div>
       </div>
 
@@ -605,7 +618,7 @@ export default function Canvas({
               <Divider />
               {NAV_TOOLS.map((d) => tool(d, true))}
               <Divider />
-              {DRAW_ITEMS.map((i) => item(i, true))}
+              {drawItems.map((i) => item(i, true))}
               <Divider />
               {SHAPE_ITEMS.map((i) => item(i, true))}
               <Divider />
@@ -689,6 +702,7 @@ export default function Canvas({
             )}
           </div>
         )}
+        {local && <SaveProblemNotice conn={local} sync={sync} />}
         <ConnectionBanner conn={conn} link={link} sync={sync} />
       </div>
 
@@ -764,9 +778,15 @@ export default function Canvas({
               className="hidden md:flex"
             />
           )}
-          <Divider />
+          {/* A phone's local board has nothing after it. */}
+          <div className={local ? "hidden sm:contents" : "contents"}>
+            <Divider />
+          </div>
           {/* Phones have it beside the navigation tools: this bar is full there. */}
           <ThemeChooser className="hidden sm:flex" />
+          {local ? (
+            <LocalStatus conn={local} sync={sync} className="hidden sm:flex" />
+          ) : (
           <span
             className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-chalk-soft lg:px-3"
             title={link === "open" ? "Live: changes save as you make them" : "Offline: changes wait until you're back"}
@@ -774,6 +794,7 @@ export default function Canvas({
             <span className={`h-2 w-2 rounded-full ${link === "open" ? "bg-mint" : "animate-pulse bg-sun"}`} />
             <span className="hidden lg:inline">{link === "open" ? "Live" : "Offline"}</span>
           </span>
+          )}
         </div>
       </div>
 

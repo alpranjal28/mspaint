@@ -2,7 +2,7 @@ import AxeBuilder from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { randomUUID } from "node:crypto";
 import { createRoom, signup } from "../../lib/api";
-import { gotoCanvas, signInContext } from "../../lib/canvas";
+import { gotoCanvas, settled, signInContext } from "../../lib/canvas";
 
 // Automated accessibility checks (axe-core, WCAG 2.2 A and AA rules) on every
 // page. axe catches roughly a third of real issues (contrast, names, roles,
@@ -86,6 +86,20 @@ test("a11y: the light canvas, its panels and menus have no new WCAG A/AA violati
   await page.locator("button[aria-label='Comment']:visible").click();
   expect((await audit(page)).fresh, "comments").toEqual([]);
 });
+
+for (const theme of ["dark", "light"]) {
+  test(`a11y: the local board and its dialog have no new WCAG A/AA violations (${theme})`, async ({ page }) => {
+    await page.addInitScript((t) => localStorage.setItem("mspaint:theme", t), theme);
+    await page.goto("/draw");
+    await settled(page);
+    expect((await audit(page)).fresh).toEqual([]);
+    await page.locator("button[aria-label^='Saved on this device']:visible").click();
+    await page.getByRole("button", { name: "Delete board" }).click();
+    await expect(page.getByRole("button", { name: "Delete for good" })).toBeVisible();
+    await page.waitForTimeout(700); // the dialog fades in: contrast is judged once it's there
+    expect((await audit(page)).fresh, "dialog").toEqual([]);
+  });
+}
 
 test("a11y: every known issue is still present (remove fixed ones from KNOWN_ISSUES)", async ({ page }) => {
   const room = await signedInWithRoom(page);

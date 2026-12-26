@@ -12,7 +12,10 @@ const config: Pick<Config, "content" | "presets" | "theme"> = {
   presets: [sharedConfig],
   theme: {
     extend: {
-      screens: { tall: { raw: "(min-height: 700px)" } },
+      // `tall` is a raw query, so Tailwind drops `min-[…px]:` classes (it only
+      // warns): name a width here instead. `wide` fits the action bar's labels,
+      // `wider` the tool bar's.
+      screens: { wide: "1440px", wider: "1680px", tall: { raw: "(min-height: 700px)" } },
       colors: {
         // Sketchbook palette: warm paper, soft-black ink, and a few paint pots.
         paper: { DEFAULT: "#F5F0E6", deep: "#ECE4D4", card: "#FFFDF8" },

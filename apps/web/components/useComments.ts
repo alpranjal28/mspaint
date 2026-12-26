@@ -1,6 +1,6 @@
 "use client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { LinkState, RoomConnection } from "../draw/connection";
+import type { LinkState, BoardConnection } from "../draw/connection";
 import { fetchComments, type Person, type RoomComment } from "../draw/http";
 import { getUsername } from "../src/lib/auth";
 
@@ -33,7 +33,7 @@ const WAIT_MS = 8_000;
  */
 export function useComments(
   roomId: number,
-  conn: RoomConnection,
+  conn: BoardConnection,
   link: LinkState,
   /** Whether the shape is still in the board's own outbox (drawn offline, say). */
   shapeUnsaved: (shapeId: string) => boolean = () => false

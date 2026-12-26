@@ -41,7 +41,10 @@ Inside `apps/web`:
   - `laser.ts`: the `LaserPointer`, everyone's laser trails and our batching;
   - `images.ts`: preparing files, and the `ImageStore`, the room's pictures
     and our upload queue;
-  - `connection.ts`, `svgContext.ts`, `pdf.ts`.
+  - `connection.ts`: what a board is connected to (`BoardConnection`), and
+    the room's live link; `localConnection.ts` and `localStore.ts`: the
+    board kept in the browser (see Local board);
+  - `svgContext.ts`, `pdf.ts`.
 
   New code that doesn't need the board's state goes in these, not in
   `Game.ts`. A part with its own state goes in a class like `Outbox` or
@@ -171,6 +174,37 @@ read `localStorage` or call the API with raw axios outside of it.
   all of it in view.
 - A network error never signs anyone out: `refreshAccessToken()` throws when
   the server can't be reached and returns false only when it says no.
+
+### Local board (`/draw`)
+
+A board with no account, kept in the browser. It is never sent to the server.
+
+- `Game` and the chrome talk to a `BoardConnection`: a `RoomConnection` for
+  rooms, a `LocalConnection` here. Loading, saving and pictures all go
+  through it, so **don't call `loadShapes`, `fetchImage` or `uploadImage`
+  with a room id from `Game`**. New board features must work with both, or be
+  hidden when `conn.local`.
+- **No requests.** A local board makes no API or WebSocket calls, signed in
+  or not: `local-board.spec.ts` fails on any. There are no guest endpoints.
+- **Storage** (`localStore.ts`): IndexedDB, database `draw-app`, stores
+  `shapes` and `images`, each row with its `board` (only `default` so far).
+  A write is echoed to `Game` only once its transaction commits, so
+  `data-unsaved` and "Saved" mean what they do in a room. The write rules
+  are `handleChat`'s, except that an erase deletes the row at once (an
+  un-erase carries the whole shape). Pictures no shape uses go after a day.
+  Changing the stores needs a new `DB_VERSION` and an upgrade that keeps
+  what people have.
+- **Tabs** tell each other about saved writes over a `BroadcastChannel`.
+  Every write is per shape, so two tabs don't overwrite each other.
+- **Trouble:** a failed write stays in the outbox, sets `problem` (`full` or
+  `blocked`) and is tried again. If storage can't be opened at all, the page
+  says so and shows no canvas. After the first save the browser is asked to
+  keep the data (`navigator.storage.persist()`).
+- **Copy and paste:** clipboard JSON from here has `room: 0` (`LOCAL_ROOM`).
+  Pasted in a room, pictures are read from this browser and uploaded there.
+  A room's pictures can't be pasted here, as that needs the server.
+- Signing in or out does nothing to it. It isn't encrypted; the board's
+  dialog says so and has **Delete board**.
 
 ## Comments
 

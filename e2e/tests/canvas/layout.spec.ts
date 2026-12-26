@@ -31,6 +31,8 @@ test("the top bar's back button, tools and people never overlap", async ({ page 
       };
     });
     expect(r.back, `${width}px: back button under the tools`).toBe(false);
+    // Labels from 1680px (they once vanished unnoticed: Tailwind had dropped the class).
+    await expect(button(page, "Rectangle").getByText("Rectangle"), `${width}px: tool labels`).toBeVisible({ visible: width >= 1680 });
     expect(r.people, `${width}px: people under the tools`).toBe(false);
     // Small tablets may scroll the bar; from 768px every tool fits.
     if (width >= 768) expect(r.scrolls, `${width}px: tools cut off`).toBe(false);
@@ -52,6 +54,7 @@ test("the quick-action bar fits, even at its widest", async ({ page }) => {
   await expect(page.locator("button[aria-label='Present']:visible")).toBeVisible();
   for (const width of [768, 1024, 1280, 1439, 1440, 1920]) {
     await page.setViewportSize({ width, height: 800 });
+    await expect(button(page, "Export").getByText("Export"), `${width}px: labels`).toBeVisible({ visible: width >= 1440 });
     const scrolls = await page.evaluate(() => {
       const bar = document.querySelector("button[aria-label='Export']")!.closest("div.overflow-x-auto") as HTMLElement;
       return bar.scrollWidth > bar.clientWidth + 1;

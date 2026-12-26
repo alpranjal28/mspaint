@@ -10,7 +10,7 @@ const viewport = { width: 1200, height: 760 };
  */
 const SMOKE = [
   /auth\//,
-  /canvas\/(shapes|selection|text|connectors|sticky|eraser|zoom|comments|presence)\.spec\.ts$/,
+  /canvas\/(shapes|selection|text|connectors|sticky|eraser|zoom|comments|presence|local-board)\.spec\.ts$/,
 ];
 
 /**

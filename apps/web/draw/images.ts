@@ -1,6 +1,7 @@
 // Pictures on the board: pasted or dropped, stored by the HTTP API. Files
 // are read here, and shrunk or re-encoded before upload (see Game.addImages).
-import { fetchImage, statusOf, UploadError, uploadImage } from "./http";
+import type { BoardConnection } from "./connection";
+import { statusOf, UploadError } from "./http";
 
 /** At most this many images from one paste or drop. */
 export const IMAGE_PASTE_MAX = 10;
@@ -108,7 +109,7 @@ export class ImageStore {
   private disposed = false;
 
   constructor(
-    private roomId: number,
+    private board: Pick<BoardConnection, "local" | "fetchImage" | "storeImage" | "fetchImageFrom">,
     private host: ImageHost
   ) {}
 
@@ -155,8 +156,12 @@ export class ImageStore {
    */
   status() {
     const pending = this.uploads.length + this.fetching;
-    const offline = typeof navigator !== "undefined" && navigator.onLine === false;
-    return { pending, waiting: pending > 0 && offline };
+    return { pending, waiting: pending > 0 && this.offline };
+  }
+
+  /** The network is needed, and isn't there. A local board saves without it. */
+  private get offline() {
+    return !this.board.local && typeof navigator !== "undefined" && navigator.onLine === false;
   }
 
   /**
@@ -166,7 +171,7 @@ export class ImageStore {
   private fetchEntry(id: string, entry: ImageEntry) {
     clearTimeout(entry.retry);
     entry.retry = undefined;
-    entry.done = fetchImage(this.roomId, id)
+    entry.done = this.board.fetchImage(id)
       .then(async (blob) => {
         entry.bitmap = await createImageBitmap(blob);
         entry.blob = blob;
@@ -197,7 +202,8 @@ export class ImageStore {
   }
 
   /**
-   * Pictures of another room (we're a member), queued as new ones here.
+   * Pictures of another board (a room we're in, or this browser's own),
+   * queued as new ones here.
    * Returns each new id by old id; those that couldn't be read are missing.
    */
   async copy(fromRoom: number, ids: string[]): Promise<Map<string, string>> {
@@ -207,10 +213,10 @@ export class ImageStore {
     this.host.uploads(null);
     for (const id of ids) {
       try {
-        const blob = await fetchImage(fromRoom, id);
+        const blob = await this.board.fetchImageFrom(fromRoom, id);
         moved.set(id, this.queue(blob, await createImageBitmap(blob)));
       } catch {
-        failure = "An image couldn't be copied";
+        failure = this.board.local ? "Images from a room can't be pasted here" : "An image couldn't be copied";
       } finally {
         this.fetching--;
       }
@@ -228,14 +234,14 @@ export class ImageStore {
   async flush() {
     const item = this.uploads[0];
     if (this.busy || this.disposed || !item || Date.now() < item.nextAt) return;
-    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    if (this.offline) {
       this.host.uploads(null);
       return;
     }
     this.busy = true;
     let failure: string | null = null;
     try {
-      await uploadImage(this.roomId, item.blob, item.imageId);
+      await this.board.storeImage(item.imageId, item.blob);
       this.uploads = this.uploads.filter((u) => u !== item);
       this.host.stored(item.imageId);
     } catch (err) {

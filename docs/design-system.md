@@ -227,7 +227,9 @@ in `<head>` sets it before the first paint; `src/lib/theme.ts` keeps it.
   own lane (`left-20 lg:left-36`, `right-6 xl:right-56`), people on the
   right (beside the tools from xl, below them before). The tools never run
   under either; tool labels show only from 1680px, where the labelled bar
-  fits. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
+  fits. Those widths are the named breakpoints `wide` (1440px) and `wider`
+  (1680px): Tailwind drops `min-[…px]:` classes here, because `tall` is a raw
+  media query. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
 - **Style panel (left):** kept between the top and bottom bars, since a phone
   browser's own bars can leave about 520px. Everything is two to a row on
   phones and in windows under 700px high (`tall:`), and it scrolls when even
@@ -369,6 +371,22 @@ a one-line hint), Present (when the room has frames), Theme (from `sm`; phones h
   button. Closing the tab asks first.
 - Only the very first connection failing shows the full "Lost the line."
   screen.
+
+### Local board
+
+- `/draw` is the same canvas without what needs other people: no Comment
+  tool or `C`, presence, join requests or "Live". The top-left button is
+  "Home" and goes to the landing page.
+- In place of "Live": a drive icon with a `mint` dot, "Saved on this device"
+  (the words show from 1680px; phones have the button under Theme). The dot
+  is `sun` for "Saving…" and "Not saved".
+- It opens a dialog saying where the board lives, that it isn't encrypted,
+  what can delete it, and **Delete board** (the two-step confirm).
+- When saving fails, a `sun` notice in the banner's place says why, how many
+  changes are waiting, and what to do. If storage is blocked from the start,
+  a full screen says so before anything can be drawn and lost.
+- The landing page's main button for signed-out visitors is "Start drawing,
+  no account".
 
 ### Touch
 

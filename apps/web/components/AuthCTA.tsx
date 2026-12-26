@@ -3,8 +3,9 @@ import { useEffect, useState } from "react";
 import { getToken, getUsername, isTokenFresh } from "../src/lib/auth";
 
 /**
- * Landing-page calls to action. New visitors are sent to sign-up; anyone with
- * a live session goes straight to their rooms instead of an auth form.
+ * Landing-page calls to action. New visitors can draw at once, on a board
+ * kept in their browser (/draw); anyone with a live session goes straight to
+ * their rooms, with that board one button away.
  */
 export function AuthCTA({
   variant,
@@ -38,7 +39,7 @@ export function AuthCTA({
 
   const primary = signedIn
     ? { href: "/room", label: "Open your rooms" }
-    : { href: "/signup", label: "Start drawing, it's free" };
+    : { href: "/draw", label: "Start drawing, no account" };
 
   return (
     <div className="flex flex-wrap items-center gap-4">
@@ -46,11 +47,16 @@ export function AuthCTA({
         {primary.label}
         <span aria-hidden>→</span>
       </a>
-      {!signedIn && variant === "hero" && (
-        <a href="/signin" className="btn-secondary btn-lg">
-          {returning ? "Welcome back, sign in" : "I have an account"}
-        </a>
-      )}
+      {variant === "hero" &&
+        (signedIn ? (
+          <a href="/draw" className="btn-secondary btn-lg">
+            Draw on this device
+          </a>
+        ) : (
+          <a href="/signin" className="btn-secondary btn-lg">
+            {returning ? "Welcome back, sign in" : "I have an account"}
+          </a>
+        ))}
     </div>
   );
 }

@@ -29,7 +29,7 @@ export function ActionButton({
     >
       <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
       {/* Labels only where the widest bar (a selection, Present) fits with them. */}
-      <span className="hidden min-[1440px]:inline">{label}</span>
+      <span className="hidden wide:inline">{label}</span>
     </button>
   );
 }

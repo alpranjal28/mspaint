@@ -1,5 +1,7 @@
 import { WS_BACKEND_URL } from "../config";
 import { ensureSession, redirectToAuth } from "../src/lib/auth";
+import { fetchImage, loadShapes, type Payload, uploadImage } from "./http";
+import { LOCAL_ROOM, readLocalImage } from "./localConnection";
 
 /**
  * Where the live link to a room stands.
@@ -13,6 +15,43 @@ import { ensureSession, redirectToAuth } from "../src/lib/auth";
  */
 export type LinkState = "connecting" | "waiting" | "open" | "reconnecting" | "failed" | "denied" | "removed";
 export type Role = "editor" | "viewer";
+
+/**
+ * What a board is connected to: a room on the server (RoomConnection), or
+ * this browser's own storage (LocalConnection). Game and the canvas chrome
+ * use only this, so they work the same on both.
+ */
+export interface BoardConnection {
+  /** Kept in this browser: no other people, no comments, no server. */
+  readonly local: boolean;
+  readonly state: LinkState;
+  readonly role: Role;
+  /** When the next reconnect attempt runs (ms epoch), while reconnecting. */
+  readonly retryAt: number | null;
+  /** Game's handler for everything that isn't subscription control. */
+  onMessage?: (data: any) => void;
+  /** Called when the board may have changed without us hearing: load it again. */
+  onRejoin?: () => void;
+  /** Subscribes to state changes; returns the unsubscribe. */
+  subscribe(fn: (state: LinkState) => void): () => void;
+  start(): void;
+  stop(): void;
+  /**
+   * Sends now; false means it wasn't sent. A shape write (`chat`) comes back
+   * through `onMessage` as "broadcasted", with the same text, once it's stored.
+   */
+  send(message: object): boolean;
+  retryNow(): void;
+
+  /** The board's shapes, handed to `onPage` as they arrive. Throws on failure. */
+  loadShapes(onPage?: (page: Payload[]) => void, cancelled?: () => boolean): Promise<Payload[]>;
+  /** A picture on this board. Throws; statusOf() tells a refusal from "not there yet". */
+  fetchImage(id: string): Promise<Blob>;
+  /** Stores a picture on this board. Throws: UploadError with `retry: false` is final. */
+  storeImage(id: string, blob: Blob): Promise<unknown>;
+  /** A picture on another board (by room id; LOCAL_ROOM for this browser's), to copy here. */
+  fetchImageFrom(roomId: number, id: string): Promise<Blob>;
+}
 
 /** Ping this often while open... */
 const HEARTBEAT_MS = 5_000;
@@ -32,7 +71,8 @@ const MAX_RETRY_MS = 10_000;
  * heartbeat catches that, and the browser's `offline` event catches the rest
  * at once.
  */
-export class RoomConnection {
+export class RoomConnection implements BoardConnection {
+  readonly local = false;
   state: LinkState = "connecting";
   role: Role = "editor";
   /** When the next reconnect attempt runs (ms epoch), while reconnecting. */
@@ -83,6 +123,25 @@ export class RoomConnection {
     if (this.state !== "open" || this.ws?.readyState !== WebSocket.OPEN) return false;
     this.ws.send(JSON.stringify(message));
     return true;
+  }
+
+  loadShapes(onPage?: (page: Payload[]) => void, cancelled?: () => boolean) {
+    return loadShapes(this.roomId, onPage, cancelled);
+  }
+
+  fetchImage(id: string) {
+    return fetchImage(this.roomId, id);
+  }
+
+  storeImage(id: string, blob: Blob) {
+    return uploadImage(this.roomId, blob, id);
+  }
+
+  async fetchImageFrom(roomId: number, id: string) {
+    if (roomId !== LOCAL_ROOM) return fetchImage(roomId, id); // we're a member, or it's refused
+    const blob = await readLocalImage(id);
+    if (!blob) throw new Error("That image isn't in this browser any more");
+    return blob;
   }
 
   /** Skips the backoff wait (the "Retry now" button, or the network came back). */

@@ -44,7 +44,7 @@ export function ToolButton({
         </span>
       )}
       {/* Only where the labelled bar fits between Rooms and the people list. */}
-      {showLabel && <span className="hidden min-[1680px]:inline">{def.label}</span>}
+      {showLabel && <span className="hidden wider:inline">{def.label}</span>}
     </button>
   );
 }
@@ -129,7 +129,7 @@ export function ToolGroup({
         className="flex h-9 items-center gap-1.5 pl-2 pr-0 text-sm font-medium"
       >
         <Icon className="h-4 w-4" strokeWidth={2.25} />
-        {showLabel && <span className="hidden min-[1680px]:inline">{def.label}</span>}
+        {showLabel && <span className="hidden wider:inline">{def.label}</span>}
       </button>
       <button
         type="button"
