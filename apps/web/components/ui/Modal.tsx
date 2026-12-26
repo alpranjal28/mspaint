@@ -30,7 +30,7 @@ export function Modal({
         role="dialog"
         aria-modal="true"
         aria-label={title}
-        className="card w-full max-w-md animate-rise p-6"
+        className="card max-h-[calc(100dvh-2rem)] w-full max-w-md animate-rise overflow-y-auto p-6"
       >
         <h3 className="mb-3 font-display text-3xl leading-tight">{title}</h3>
         {children}

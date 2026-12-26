@@ -1,6 +1,7 @@
-import { HardDrive, TriangleAlert } from "lucide-react";
+import { Download, FolderOpen, HardDrive, TriangleAlert } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { BackupError, type Contents, makeBackup, readBackup } from "../../draw/backup";
 import type { LocalConnection, SaveProblem } from "../../draw/localConnection";
 import { Modal } from "../ui/Modal";
 import { changes, type SyncState } from "./ConnectionBanner";
@@ -114,65 +115,203 @@ export function BoardDialog({
   );
 }
 
-function AboutBoard({ conn, onClose }: { conn: LocalConnection; onClose: () => void }) {
-  const [confirm, setConfirm] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const body = useRef<HTMLDivElement>(null);
-  useEffect(() => body.current?.focus(), [confirm]);
+const count = (n: number, one: string) => `${n.toLocaleString("en")} ${one}${n === 1 ? "" : "s"}`;
 
-  const remove = async () => {
-    setBusy(true);
-    setFailed(false);
+/** "draw-app-board-2026-12-26.json", by the local date. */
+const backupName = () => {
+  const d = new Date();
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `draw-app-board-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.json`;
+};
+
+function AboutBoard({ conn, onClose }: { conn: LocalConnection; onClose: () => void }) {
+  const problem = useProblem(conn);
+  /** What's being confirmed: deleting the board, or replacing it with an opened file. */
+  const [confirm, setConfirm] = useState<"delete" | { name: string; contents: Contents } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [note, setNote] = useState<{ text: string; bad: boolean } | null>(null);
+  const body = useRef<HTMLDivElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  // Not scrolling to it: on a small phone that would hide the title.
+  useEffect(() => body.current?.focus({ preventScroll: true }), [confirm]);
+
+  /** Runs one action at a time, and says what went wrong. */
+  const run = async (what: string, failure: string, action: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(what);
+    setNote(null);
     try {
-      await conn.deleteBoard(); // the canvas starts over with an empty board
-    } catch {
-      setBusy(false);
-      setFailed(true);
+      await action();
+    } catch (err) {
+      const full = (err as { name?: string } | null)?.name === "QuotaExceededError";
+      const text = err instanceof BackupError ? err.message : full ? "There isn’t enough space in this browser for that board." : failure;
+      setNote({ text, bad: true });
     }
+    setBusy(null);
   };
 
-  return (
-    <BoardDialog onClose={onClose} title="Saved on this device">
+  const download = () =>
+    run("Preparing", "The file couldn’t be made. Try again.", async () => {
+      const { file, left } = await makeBackup(conn);
+      const url = URL.createObjectURL(file);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = backupName();
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setNote({
+        text: `Downloaded. Anyone with the file can open it.${left ? ` ${count(left, "damaged shape")} left out.` : ""}`,
+        bad: false,
+      });
+    });
+
+  // On success the canvas starts over with the new board, and this goes with it.
+  const replace = (contents: Contents) => conn.replaceBoard(contents.shapes, contents.images);
+  const open = (file: File) =>
+    run("Reading", "That file couldn’t be opened. This board is as it was.", async () => {
+      const contents = await readBackup(file);
+      const here = await conn.loadShapes();
+      // Nothing to lose, and nothing to say: open it straight away.
+      if (!here.length && !contents.left && !conn.problem) await replace(contents);
+      else setConfirm({ name: file.name, contents });
+    });
+
+  // A replace half-way through is safe, but its outcome should be seen.
+  const close = () => {
+    if (!busy) onClose();
+  };
+  const message = note && (
+    <p
+      role={note.bad ? "alert" : "status"}
+      className={`mt-4 text-sm font-medium ${note.bad ? "text-vermilion-dark" : "text-ink-soft"}`}
+    >
+      {note.text}
+    </p>
+  );
+  const cancel = (
+    <button
+      type="button"
+      onClick={() => {
+        setConfirm(null);
+        setNote(null);
+      }}
+      disabled={!!busy}
+      className="btn-ghost"
+    >
+      Keep this board
+    </button>
+  );
+
+  if (confirm && confirm !== "delete") {
+    const { name, contents } = confirm;
+    return (
+      <BoardDialog onClose={close} title="Replace this board?">
         <div ref={body} tabIndex={-1} className="focus:outline-none">
-          <p className="text-ink-soft">
-            This board lives in this browser. It isn’t sent to us, and it won’t show up on your other devices.
+          <p className="break-words text-ink-soft">
+            “{name}” has {count(contents.shapes.length, "shape")}
+            {contents.images.length > 0 && ` and ${count(contents.images.length, "image")}`}. Opening it replaces
+            everything on this board, in every tab. This can’t be undone.
           </p>
-          <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm text-ink-soft">
-            <li>It isn’t encrypted: anyone using this browser profile can open it.</li>
-            <li>Clearing this site’s data deletes it. Safari may also clear it after about a week without a visit.</li>
-            <li>To draw with other people, share a copy as a room.</li>
-          </ul>
+          {contents.left > 0 && (
+            <p className="mt-2 text-sm text-ink-soft">{count(contents.left, "damaged shape")} in it will be left out.</p>
+          )}
+          {message}
           <div className="mt-6 flex flex-wrap items-center gap-2">
-            {confirm ? (
-              <>
-                <button type="button" onClick={remove} disabled={busy} className="btn-danger">
-                  {busy ? "Deleting" : "Delete for good"}
-                </button>
-                <button type="button" onClick={() => setConfirm(false)} disabled={busy} className="btn-ghost">
-                  Keep
-                </button>
-                <p className="w-full text-sm text-ink-soft">
-                  Everything on this board goes, in every tab. This can’t be undone.
-                </p>
-              </>
-            ) : (
-              <>
-                <button type="button" onClick={onClose} className="btn-primary">
-                  Back to drawing
-                </button>
-                <button type="button" onClick={() => setConfirm(true)} className="btn-ghost">
-                  Delete board
-                </button>
-              </>
-            )}
-            {failed && (
-              <p role="alert" className="w-full text-sm font-medium text-vermilion-dark">
-                The board couldn’t be deleted. Try again.
-              </p>
-            )}
+            <button
+              type="button"
+              onClick={() => run("Opening", "The file couldn’t be opened. This board is as it was.", () => replace(contents))}
+              disabled={!!busy}
+              className="btn-danger"
+            >
+              {busy === "Opening" ? "Opening" : "Replace board"}
+            </button>
+            {cancel}
+            <button type="button" onClick={download} disabled={!!busy} className="btn-ghost">
+              Download this one first
+            </button>
           </div>
         </div>
+      </BoardDialog>
+    );
+  }
+
+  return (
+    <BoardDialog onClose={close} title="Saved on this device">
+      <div ref={body} tabIndex={-1} className="focus:outline-none">
+        {confirm ? (
+          <>
+            <p className="text-ink-soft">Everything on this board goes, in every tab. This can’t be undone.</p>
+            {message}
+            <div className="mt-6 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                // The canvas starts over with an empty board.
+                onClick={() => run("Deleting", "The board couldn’t be deleted. Try again.", () => conn.deleteBoard())}
+                disabled={!!busy}
+                className="btn-danger"
+              >
+                {busy ? "Deleting" : "Delete for good"}
+              </button>
+              {cancel}
+            </div>
+          </>
+        ) : (
+          <>
+            <p className="text-ink-soft">
+              This board lives in this browser. It isn’t sent to us, and it won’t show up on your other devices.
+            </p>
+            <ul className="mt-3 list-disc space-y-1.5 pl-5 text-sm text-ink-soft">
+              <li>It isn’t encrypted: anyone using this browser profile can open it.</li>
+              <li>Clearing this site’s data deletes it. Safari may also clear it after about a week without a visit.</li>
+              <li>To keep it safe or move it to another device, download a copy and open the file there.</li>
+              <li>To draw with other people, share a copy as a room.</li>
+            </ul>
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <button type="button" onClick={download} disabled={!!busy} className="btn-secondary">
+                <Download className="h-4 w-4" />
+                {busy === "Preparing" ? "Preparing" : "Download a copy"}
+              </button>
+              <button type="button" onClick={() => picker.current?.click()} disabled={!!busy} className="btn-secondary">
+                <FolderOpen className="h-4 w-4" />
+                {busy === "Reading" ? "Reading" : "Open a file"}
+              </button>
+              <input
+                ref={picker}
+                type="file"
+                accept=".json,application/json"
+                hidden
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = ""; // picking the same file again counts
+                  if (file) void open(file);
+                }}
+              />
+            </div>
+            {problem && (
+              <p className="mt-3 text-sm font-medium text-vermilion-dark">
+                Your latest changes aren’t saved yet, so they won’t be in the file.
+              </p>
+            )}
+            {message}
+            <div className="mt-6 flex flex-wrap items-center gap-2">
+              <button type="button" onClick={close} disabled={!!busy} className="btn-primary">
+                Back to drawing
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setNote(null);
+                  setConfirm("delete");
+                }}
+                disabled={!!busy}
+                className="btn-ghost"
+              >
+                Delete board
+              </button>
+            </div>
+          </>
+        )}
+      </div>
     </BoardDialog>
   );
 }

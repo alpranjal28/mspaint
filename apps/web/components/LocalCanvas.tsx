@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { LinkState } from "../draw/connection";
 import { LOCAL_ROOM, LocalConnection } from "../draw/localConnection";
 import Canvas from "./Canvas";
@@ -9,15 +9,20 @@ import { Spinner } from "./ui/PageLoader";
 export default function LocalCanvas() {
   const [conn, setConn] = useState<LocalConnection | null>(null);
   const [phase, setPhase] = useState<LinkState>("connecting");
-  // Counts up to start over: a retry, or a new board after a delete.
+  // Counts up to start over: a retry, or a new board after a delete or an opened file.
   const [attempt, setAttempt] = useState(0);
+  const opened = useRef(false);
 
   useEffect(() => {
     const c = new LocalConnection();
     setConn(c);
     setPhase("connecting");
     const off = c.subscribe(setPhase);
-    c.onDeleted = () => setAttempt((a) => a + 1);
+    c.fitOnLoad = opened.current;
+    c.onReset = ({ replaced }) => {
+      opened.current = replaced;
+      setAttempt((a) => a + 1);
+    };
     c.start();
     return () => {
       off();

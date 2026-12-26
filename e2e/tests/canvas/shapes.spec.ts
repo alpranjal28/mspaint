@@ -59,9 +59,8 @@ test("flowchart shapes and fill styles: drawing, hit-testing, restyling, resizin
     await page.keyboard.press("Escape");
     await page.mouse.click(490, 202); // its top edge
     await drag(page, [570, 310], [640, 360]); // the se handle
-    const rr = shapes().find((r) => r.shape.kind === "rounded")!.shape;
-    expect(rr.kind).toBe("rounded");
-    expect(rr.width).toBeGreaterThan(150);
+    // A resize is stored about 80ms after it's confirmed.
+    await expect.poll(() => shapes().find((r) => r.shape.kind === "rounded")?.shape.width).toBeGreaterThan(150);
   });
 
   expect(errors).toEqual([]);

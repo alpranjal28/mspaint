@@ -386,6 +386,9 @@ a one-line hint), Present (when the room has frames), Theme (from `sm`; phones h
   off while it uploads; a failure offers Retry.
 - The status button opens a dialog saying where the board lives, that it isn't encrypted,
   what can delete it, and **Delete board** (the two-step confirm).
+- The same dialog has "Download a copy" and "Open a file". Opening over a
+  board that isn't empty asks first ("Replace this board?"), says what's in
+  the file and offers to download the current board.
 - When saving fails, a `sun` notice in the banner's place says why, how many
   changes are waiting, and what to do. If storage is blocked from the start,
   a full screen says so before anything can be drawn and lost.

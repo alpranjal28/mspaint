@@ -8,6 +8,7 @@ import {
   openStore,
   readImage,
   readShapes,
+  replaceBoard,
   writeImage,
   writeShapes,
 } from "./localStore";
@@ -18,8 +19,8 @@ export type SaveProblem = "full" | "blocked";
 /** Stands in for a room id on local boards. Real ids start at 1. */
 export const LOCAL_ROOM = 0;
 
-/** What tabs on the same board tell each other: a message for Game, or that the board is gone. */
-type TabMessage = { event: object } | { deleted: true };
+/** What tabs on the same board tell each other: a message for Game, or that the board is gone (and maybe another in its place). */
+type TabMessage = { event: object } | { reset: { replaced: boolean } };
 
 /** A picture on the local board, for pasting into a room. Null if it isn't there. */
 export const readLocalImage = (id: string) => readImage(LOCAL_BOARD, id);
@@ -34,13 +35,14 @@ export class LocalConnection implements BoardConnection {
   readonly local = true;
   readonly role = "editor";
   readonly retryAt = null;
+  fitOnLoad = false;
   state: LinkState = "connecting";
   /** Set while changes can't be saved. They wait in Game's outbox, which tries again. */
   problem: SaveProblem | null = null;
   onMessage?: (data: any) => void;
   onRejoin?: () => void;
-  /** The board was deleted, here or in another tab: start over with a fresh one. */
-  onDeleted?: () => void;
+  /** The board was deleted or replaced, here or in another tab: start over with what's there now. */
+  onReset?: (how: { replaced: boolean }) => void;
 
   private queue: string[] = [];
   private saving = false;
@@ -59,7 +61,7 @@ export class LocalConnection implements BoardConnection {
     if (typeof BroadcastChannel !== "undefined") {
       this.tabs = new BroadcastChannel(`draw-app:${LOCAL_BOARD}`);
       this.tabs.onmessage = ({ data }: MessageEvent<TabMessage>) => {
-        if ("deleted" in data) this.over();
+        if ("reset" in data) this.over(data.reset.replaced);
         else this.onMessage?.(data.event);
       };
     }
@@ -201,13 +203,27 @@ export class LocalConnection implements BoardConnection {
   /** Deletes the board from this browser, in every tab. */
   async deleteBoard(): Promise<void> {
     await deleteBoard(LOCAL_BOARD);
-    this.tellTabs({ deleted: true });
-    this.over();
+    this.reset(false);
   }
 
-  private over() {
+  /** Puts an opened file's board in place of this one, in every tab. On failure this one stays. */
+  async replaceBoard(shapes: { id: string }[], images: { id: string; blob: Blob }[]): Promise<void> {
+    await replaceBoard(
+      LOCAL_BOARD,
+      shapes.map((s) => ({ id: s.id, message: JSON.stringify(s) })),
+      images
+    );
+    this.reset(true);
+  }
+
+  private reset(replaced: boolean) {
+    this.tellTabs({ reset: { replaced } });
+    this.over(replaced);
+  }
+
+  private over(replaced: boolean) {
     this.queue = [];
     this.stop();
-    this.onDeleted?.();
+    this.onReset?.({ replaced });
   }
 }

@@ -157,17 +157,51 @@ export async function dropUnusedImages(board: string, used: Set<string>): Promis
   await done;
 }
 
+/** Within a transaction on both stores: removes a board's shapes and pictures. */
+function clearBoard(tx: IDBTransaction, board: string): Promise<unknown> {
+  return Promise.all(
+    [SHAPES, IMAGES].map(
+      (name) =>
+        new Promise<void>((resolve, reject) => {
+          const walk = tx.objectStore(name).index("byBoard").openCursor(board);
+          walk.onerror = () => reject(walk.error);
+          walk.onsuccess = () => {
+            if (!walk.result) return resolve();
+            walk.result.delete();
+            walk.result.continue();
+          };
+        })
+    )
+  );
+}
+
 /** Deletes a board: its shapes and its pictures. */
 export async function deleteBoard(board: string): Promise<void> {
+  await replaceBoard(board, [], []);
+}
+
+/** Swaps everything on a board for something else, or if that fails, nothing. */
+export async function replaceBoard(
+  board: string,
+  shapes: { id: string; message: string }[],
+  images: { id: string; blob: Blob }[]
+): Promise<void> {
   const db = await openStore();
   const tx = db.transaction([SHAPES, IMAGES], "readwrite");
   const done = committed(tx);
-  for (const name of [SHAPES, IMAGES]) {
-    const walk = tx.objectStore(name).index("byBoard").openCursor(board);
-    walk.onsuccess = () => {
-      walk.result?.delete();
-      walk.result?.continue();
-    };
+  done.catch(() => {}); // a failure is reported below, once
+  try {
+    await clearBoard(tx, board);
+    for (const { id, message } of shapes) tx.objectStore(SHAPES).add({ board, id, message } satisfies ShapeRow);
+    const at = Date.now();
+    for (const { id, blob } of images) tx.objectStore(IMAGES).put({ board, id, blob, at } satisfies ImageRow);
+    await done;
+  } catch (err) {
+    try {
+      tx.abort();
+    } catch {
+      // already over
+    }
+    throw tx.error ?? err;
   }
-  await done;
 }

@@ -28,6 +28,8 @@ export interface BoardConnection {
   readonly role: Role;
   /** When the next reconnect attempt runs (ms epoch), while reconnecting. */
   readonly retryAt: number | null;
+  /** Start with everything in view: a board just opened from a file may be drawn anywhere. */
+  readonly fitOnLoad?: boolean;
   /** Game's handler for everything that isn't subscription control. */
   onMessage?: (data: any) => void;
   /** Called when the board may have changed without us hearing: load it again. */

@@ -349,6 +349,7 @@ export class Game {
     }
     this.loading = false;
     this.erasedWhileLoading.clear();
+    if (this.conn.fitOnLoad && !this.disposed) this.zoomToFit();
     // For tests and tools: the room's shapes are in (see "State on the canvas").
     if (!this.disposed) this.canvas.dataset.loaded = "1";
   }

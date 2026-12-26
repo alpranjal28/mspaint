@@ -66,7 +66,7 @@ function ShareDialog({ conn, onClose }: { conn: LocalConnection; onClose: () => 
 
   // Only once there's nothing to type in: the name field focuses itself.
   useEffect(() => {
-    if (!signedIn || done) body.current?.focus();
+    if (!signedIn || done) body.current?.focus({ preventScroll: true });
   }, [signedIn, done]);
   useEffect(() => {
     let gone = false;

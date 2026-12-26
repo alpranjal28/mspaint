@@ -219,6 +219,16 @@ A board with no account, kept in the browser. It is never sent to the server.
 - **Copy and paste:** clipboard JSON from here has `room: 0` (`LOCAL_ROOM`).
   Pasted in a room, pictures are read from this browser and uploaded there.
   A room's pictures can't be pasted here, as that needs the server.
+- **Backup** (`draw/backup.ts`): the board as one JSON file, pictures inside
+  as base64: `{ type: "draw-app-board", version, savedAt, shapes, images }`.
+  A file may come from anyone, so opening one checks the outline and
+  version, then each shape with `ImportShape`, and decodes and prepares each
+  picture as if it were pasted. Bad parts are left out and counted. Files
+  over 200 MB aren't made or read. Opening replaces the board in one
+  transaction (`replaceBoard()`): it's all there, or the old board still is.
+  Then every tab starts over (`onReset`), with the new board in view
+  (`fitOnLoad`). A change to the format that old code can't read needs a new
+  `version`; keep reading the old ones.
 - **Sharing** (`draw/share.ts`, `ShareBoard.tsx`) copies the board into a new
   room. Nothing goes out before the dialog's Share button: opening it, or
   coming back from signing in (`/draw?share=1`, a fixed address), only shows

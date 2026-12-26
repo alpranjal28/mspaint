@@ -179,7 +179,7 @@ test("local board: Delete board asks first, then empties it in every tab", async
   // Keys pressed in the dialog don't reach the board.
   await page.keyboard.press("Delete");
   await dialog.getByRole("button", { name: "Delete board" }).click();
-  await dialog.getByRole("button", { name: "Keep" }).click();
+  await dialog.getByRole("button", { name: "Keep this board" }).click();
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
   await expect(status).toBeFocused();
