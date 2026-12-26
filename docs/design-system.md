@@ -389,6 +389,10 @@ a one-line hint), Present (when the room has frames), Theme (from `sm`; phones h
 - The same dialog has "Download a copy" and "Open a file". Opening over a
   board that isn't empty asks first ("Replace this board?"), says what's in
   the file and offers to download the current board.
+- **Install:** a quiet panel pill left of Share, only where the browser can
+  install the site. It asks with the browser's own question; Safari gets a
+  dialog with the steps. After a no it goes for good, and "Install app" in
+  the board's dialog remains. Never shown inside the installed app.
 - When saving fails, a `sun` notice in the banner's place says why, how many
   changes are waiting, and what to do. If storage is blocked from the start,
   a full screen says so before anything can be drawn and lost.

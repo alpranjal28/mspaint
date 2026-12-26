@@ -23,6 +23,8 @@ export const metadata: Metadata = {
   title: "draw.app · Draw together, in real time",
   description:
     "A shared, infinite sketchbook. Open a room, send the code, and draw with your team in real time.",
+  // On an iPhone's home screen, which doesn't read all of the manifest.
+  appleWebApp: { capable: true, title: "draw.app", statusBarStyle: "default" },
 };
 
 export default async function RootLayout({

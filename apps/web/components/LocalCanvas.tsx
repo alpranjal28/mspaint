@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { LinkState } from "../draw/connection";
 import { LOCAL_ROOM, LocalConnection } from "../draw/localConnection";
+import { registerOffline } from "../src/lib/install";
 import Canvas from "./Canvas";
 import { Spinner } from "./ui/PageLoader";
 
@@ -12,6 +13,8 @@ export default function LocalCanvas() {
   // Counts up to start over: a retry, or a new board after a delete or an opened file.
   const [attempt, setAttempt] = useState(0);
   const opened = useRef(false);
+
+  useEffect(registerOffline, []);
 
   useEffect(() => {
     const c = new LocalConnection();

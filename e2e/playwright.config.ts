@@ -11,6 +11,7 @@ const viewport = { width: 1200, height: 760 };
 const SMOKE = [
   /auth\//,
   /a11y\/csp/,
+  /pwa\//,
   /canvas\/(shapes|selection|text|connectors|sticky|eraser|zoom|comments|presence|local-board|share-board|backup)\.spec\.ts$/,
 ];
 

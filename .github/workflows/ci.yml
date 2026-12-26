@@ -81,6 +81,26 @@ jobs:
         env:
           CI: "true"
 
+      # The dev server has no service worker, so opening offline is tested on a
+      # production build, beside the API and live server already running.
+      - name: Test installing and offline on a production build
+        run: |
+          fuser -k 3000/tcp || true
+          pnpm --filter web build
+          nohup pnpm --filter web start > web.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf -o /dev/null http://localhost:3100/draw && break
+            sleep 1
+          done
+          pnpm test:e2e tests/pwa --reporter=list
+        env:
+          CI: "true"
+          NODE_ENV: production
+          NEXT_PUBLIC_HTTP_BACKEND_URL: http://localhost:3030
+          NEXT_PUBLIC_WS_BACKEND_URL: ws://localhost:8080
+          E2E_WEB_URL: http://localhost:3100
+          E2E_PRODUCTION: "1"
+
       - name: Keep the report and the stack's log
         if: failure()
         uses: actions/upload-artifact@v4
@@ -90,6 +110,7 @@ jobs:
             e2e/playwright-report/
             e2e/test-results/
             stack.log
+            web.log
           retention-days: 7
 
       # Pass or fail, main's report goes to GitHub Pages (the next job).

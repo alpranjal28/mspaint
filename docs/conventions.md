@@ -241,6 +241,35 @@ A board with no account, kept in the browser. It is never sent to the server.
 - Signing in or out does nothing to it. It isn't encrypted; the board's
   dialog says so and has **Delete board**.
 
+### Install and offline
+
+The site can be installed as an app (a PWA). It opens on `/draw`, which also
+opens offline.
+
+- `app/manifest.ts`: name, colours, icons (`public/icons/`, and
+  `app/apple-icon.png` for iPhones). The maskable icon fills its square, as
+  systems cut it to their own shape.
+- `public/sw.js`, the service worker, plain JavaScript with no build step:
+  - **It's registered for `/draw` only** and keeps that page and
+    `/_next/static` files. Rooms, sign-in and the API never pass through it.
+    Don't widen the scope or keep anything with a person's data in it.
+  - The page always comes from the server when it answers. The kept one is
+    for no network, or a `5xx`.
+  - A new version is kept only once all its files are, so what's kept always
+    opens. The version before keeps its files too, for tabs still on it.
+  - **If it ever goes wrong:** set `OFF = true` in it and deploy. Browsers
+    check for a new one on each visit; it then removes itself and what it
+    kept. Drawings aren't touched. Don't just delete the file.
+  - Code loaded later with `import()` isn't named in the page, so it wouldn't
+    work offline: `/draw` has none. If you add some, teach `keep()` about it.
+- Production only: in dev, `registerOffline()` removes any worker left on
+  that address.
+- `src/lib/install.ts` knows how this browser installs (asks, or by hand in
+  Safari); `InstallApp.tsx` is the button. In Safari the installed app has
+  its own storage, so its board starts empty, and the instructions say so.
+- Offline, the kept page runs with the nonce it came with, until the next
+  online visit. That's accepted: the page has no one's data in it.
+
 ## Comments
 
 Comments live in their own `Comment` table, not in shape rows. They aren't
@@ -857,6 +886,13 @@ dependencies, so try it in CI or the Playwright Docker image first.
 - `tests/api/`: HTTP and WebSocket behaviour without a browser: tokens
   (`auth`), join approval and removal (`approval`), what an outsider
   can't do (`isolation`), and the HTTP and WebSocket limits (`rate-limits`).
+- `tests/pwa/`: installing, and opening offline. `offline.spec.ts` needs a
+  production build and skips itself without `E2E_PRODUCTION=1`; CI builds one
+  after the main run. By hand, with the API running and the dev server
+  stopped: build `web` with `NEXT_PUBLIC_HTTP_BACKEND_URL` and
+  `NEXT_PUBLIC_WS_BACKEND_URL` set to the local servers, `pnpm --filter web
+  start` (port 3100), then `E2E_PRODUCTION=1
+  E2E_WEB_URL=http://localhost:3100 pnpm test:e2e tests/pwa`.
 - `tests/canvas/`: one spec per canvas feature, each a single test whose
   `test.step`s run in order.
 - `lib/api.ts`: `signup()`, `createRoom()`, `req()`, and `connect()` for a

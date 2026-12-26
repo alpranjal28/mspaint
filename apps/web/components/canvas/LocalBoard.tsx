@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { BackupError, type Contents, makeBackup, readBackup } from "../../draw/backup";
 import type { LocalConnection, SaveProblem } from "../../draw/localConnection";
 import { Modal } from "../ui/Modal";
+import { InstallApp } from "./InstallApp";
 import { changes, type SyncState } from "./ConnectionBanner";
 
 export function useProblem(conn: LocalConnection): SaveProblem | null {
@@ -275,6 +276,7 @@ function AboutBoard({ conn, onClose }: { conn: LocalConnection; onClose: () => v
                 <FolderOpen className="h-4 w-4" />
                 {busy === "Reading" ? "Reading" : "Open a file"}
               </button>
+              <InstallApp />
               <input
                 ref={picker}
                 type="file"

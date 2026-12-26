@@ -47,6 +47,7 @@ import { ThemeChooser } from "./canvas/ThemeChooser";
 import { useTheme } from "../src/lib/theme";
 import { ActionButton, Divider, ZoomControls } from "./canvas/controls";
 import { PresenceList, type Follower, type PresenceUser } from "./canvas/PresenceList";
+import { InstallApp } from "./canvas/InstallApp";
 import { LocalStatus, SaveProblemNotice } from "./canvas/LocalBoard";
 import { ShareBoard } from "./canvas/ShareBoard";
 import { PANEL, TOOLBAR } from "./canvas/styles";
@@ -631,7 +632,12 @@ export default function Canvas({
 
       {/* Who's here, or on a local board, Share: top right (below the toolbar on smaller screens) */}
       <div className={`fixed right-3 top-[4.75rem] z-20 transition-opacity duration-200 select-none sm:right-6 sm:top-24 xl:top-7 ${fade}`}>
-        {local && <ShareBoard conn={local} />}
+        {local && (
+          <div className="flex items-center gap-2">
+            <InstallApp pill />
+            <ShareBoard conn={local} />
+          </div>
+        )}
         <PresenceList users={presence} following={following} followers={followers} onFollow={(id) => game?.follow(id)} />
       </div>
 

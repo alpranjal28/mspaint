@@ -21,6 +21,9 @@ function policy(nonce: string, host: string) {
     "img-src 'self' blob: data:",
     "font-src 'self' data:",
     `connect-src 'self' ${api} ${live}${dev ? ` ws://${host}` : ""}`,
+    // Said outright: 'strict-dynamic' would stop the service worker (public/sw.js).
+    "worker-src 'self'",
+    "manifest-src 'self'",
     "object-src 'none'",
     "base-uri 'none'",
     "form-action 'self'",
@@ -42,5 +45,5 @@ export function middleware(req: NextRequest) {
 
 export const config = {
   // Pages only: files under _next and in public/ don't need one.
-  matcher: ["/((?!_next/static|_next/image|.*\\.(?:svg|ico|png)$).*)"],
+  matcher: ["/((?!_next/static|_next/image|sw\\.js$|.*\\.(?:svg|ico|png|webmanifest)$).*)"],
 };
