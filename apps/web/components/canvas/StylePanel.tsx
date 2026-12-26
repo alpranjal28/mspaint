@@ -1,9 +1,12 @@
 import { useState } from "react";
 import { type FillStyle } from "../../draw/http";
 import { Divider } from "./controls";
+import { boardColor } from "../../draw/paint";
+import { useTheme } from "../../src/lib/theme";
 import { PANEL } from "./styles";
 
-// Light enough to read on the dark canvas.
+// Stored as is, whatever the theme: light enough to read on the dark canvas,
+// and drawn darker on the light one (boardColor).
 export const PALETTE = [
   { name: "White", value: "#FFFFFF" },
   { name: "Red", value: "#FF6B6B" },
@@ -91,12 +94,12 @@ export function NoteColorPanel({ value, onChange }: { value: string; onChange: (
             aria-label={`${c.name} note`}
             aria-checked={value === c.value}
             className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
-              value === c.value ? "bg-white/15" : "hover:bg-white/10"
+              value === c.value ? "bg-chalk/15" : "hover:bg-chalk/10"
             }`}
           >
             <span
-              className={`h-5 w-5 rounded-[3px] ${
-                value === c.value ? "ring-2 ring-sun ring-offset-2 ring-offset-slate-panel" : ""
+              className={`h-5 w-5 rounded-[3px] border border-chalk/15 ${
+                value === c.value ? "ring-2 ring-mark-sun ring-offset-2 ring-offset-panel" : ""
               }`}
               style={{ backgroundColor: c.value }}
             />
@@ -129,6 +132,10 @@ export function StylePanel({
   onFillColor: (c: string) => void;
 }) {
   const [picked, setPicked] = useState<ColorTarget>("stroke");
+  const { theme } = useTheme();
+  const shown = (c: string) => boardColor(c, theme);
+  // The default colour is white on the dark board, ink on the light one.
+  const nameOf = (c: { name: string; value: string }) => (c.name === "White" && theme === "light" ? "Black" : c.name);
   // Tools without a fill (pencil, line, text) only ever colour the line.
   const target: ColorTarget = showFill ? picked : "stroke";
   const current = target === "fill" ? fillColor : color;
@@ -153,20 +160,20 @@ export function StylePanel({
                 title={t.name}
                 aria-label={t.name}
                 className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
-                  target === t.value ? "bg-sun" : "hover:bg-white/10"
+                  target === t.value ? "bg-sun" : "hover:bg-chalk/10"
                 }`}
               >
                 {t.value === "stroke" ? (
                   <span
                     className="h-5 w-5 rounded-full border-[3px]"
-                    style={{ borderColor: target === t.value ? "#1B1A1F" : color }}
+                    style={{ borderColor: target === t.value ? "#1B1A1F" : shown(color) }}
                   />
                 ) : (
                   <span
                     className="h-5 w-5 rounded-[5px] border-2"
                     style={{
                       borderColor: target === t.value ? "#1B1A1F" : "transparent",
-                      backgroundColor: fillColor,
+                      backgroundColor: shown(fillColor),
                     }}
                   />
                 )}
@@ -182,18 +189,18 @@ export function StylePanel({
             key={c.value}
             type="button"
             onClick={() => pick(c.value)}
-            title={c.name}
-            aria-label={`${c.name} ${target === "fill" ? "fill" : "stroke"}`}
+            title={nameOf(c)}
+            aria-label={`${nameOf(c)} ${target === "fill" ? "fill" : "stroke"}`}
             aria-pressed={current === c.value}
             className={`grid h-8 w-8 place-items-center rounded-lg transition-colors ${
-              current === c.value ? "bg-white/15" : "hover:bg-white/10"
+              current === c.value ? "bg-chalk/15" : "hover:bg-chalk/10"
             }`}
           >
             <span
               className={`h-5 w-5 ${target === "fill" ? "rounded-[5px]" : "rounded-full"} ${
-                current === c.value ? "ring-2 ring-sun ring-offset-2 ring-offset-slate-panel" : ""
+                current === c.value ? "ring-2 ring-mark-sun ring-offset-2 ring-offset-panel" : ""
               }`}
-              style={{ backgroundColor: c.value }}
+              style={{ backgroundColor: shown(c.value) }}
             />
           </button>
         ))}
@@ -208,14 +215,14 @@ export function StylePanel({
           aria-label={`${w.name} stroke`}
           aria-pressed={strokeWidth === w.value}
           className={`grid h-8 w-8 place-items-center rounded-lg sm:w-full ${
-            strokeWidth === w.value ? "bg-sun" : "hover:bg-white/10"
+            strokeWidth === w.value ? "bg-sun" : "hover:bg-chalk/10"
           }`}
         >
           <span
             className="w-5 rounded-full"
             style={{
               height: Math.max(2, w.value * 0.75),
-              backgroundColor: strokeWidth === w.value ? "#1B1A1F" : color,
+              backgroundColor: strokeWidth === w.value ? "#1B1A1F" : shown(color),
             }}
           />
         </button>
@@ -232,13 +239,13 @@ export function StylePanel({
               aria-label={f.name}
               aria-pressed={fill === f.value}
               className={`grid h-8 w-8 place-items-center rounded-lg sm:w-full ${
-                fill === f.value ? "bg-sun" : "hover:bg-white/10"
+                fill === f.value ? "bg-sun" : "hover:bg-chalk/10"
               }`}
             >
               {fill === f.value ? (
                 <FillSwatch fill={f.value} color="#1B1A1F" />
               ) : (
-                <FillSwatch fill={f.value} color={color} fillColor={fillColor} />
+                <FillSwatch fill={f.value} color={shown(color)} fillColor={shown(fillColor)} />
               )}
             </button>
           ))}

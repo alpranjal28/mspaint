@@ -1,5 +1,6 @@
 import "./globals.css";
 import type { Metadata } from "next";
+import { THEME_SCRIPT } from "../src/lib/themeScript";
 import { Caveat, Instrument_Serif, Inter, JetBrains_Mono } from "next/font/google";
 
 const display = Instrument_Serif({
@@ -29,7 +30,11 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    // The script sets data-board before React loads, so the server's markup differs.
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
+      </head>
       <body
         className={`${display.variable} ${sans.variable} ${mono.variable} ${hand.variable} font-sans`}
       >

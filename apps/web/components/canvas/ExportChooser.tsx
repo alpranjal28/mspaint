@@ -58,7 +58,7 @@ export function ExportChooser({ onExport }: { onExport: (f: ExportFormat) => voi
         title="Export as PNG, SVG or PDF"
         aria-haspopup="menu"
         aria-expanded={!!at}
-        className="flex h-10 w-6 shrink-0 items-center justify-center rounded-lg text-white/50 transition-colors hover:bg-white/10 hover:text-white"
+        className="flex h-10 w-6 shrink-0 items-center justify-center rounded-lg text-chalk-faint transition-colors hover:bg-chalk/10 hover:text-chalk"
       >
         <ChevronDown className="h-3.5 w-3.5" strokeWidth={2.5} />
       </button>
@@ -81,10 +81,10 @@ export function ExportChooser({ onExport }: { onExport: (f: ExportFormat) => voi
                   setAt(null);
                   onExport(f.format);
                 }}
-                className="flex flex-col items-start rounded-lg px-3 py-2 text-left transition-colors hover:bg-white/10 focus:bg-white/10 focus:outline-none"
+                className="flex flex-col items-start rounded-lg px-3 py-2 text-left transition-colors hover:bg-chalk/10 focus:bg-chalk/10 focus:outline-none"
               >
-                <span className="text-sm font-semibold text-white">{f.label}</span>
-                <span className="text-xs text-white/55">{f.hint}</span>
+                <span className="text-sm font-semibold text-chalk">{f.label}</span>
+                <span className="text-xs text-chalk-faint">{f.hint}</span>
               </button>
             ))}
           </div>,

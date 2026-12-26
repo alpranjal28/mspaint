@@ -32,7 +32,7 @@ function AudienceButton({ audience }: { audience: Audience }) {
   const names = (people: Person[]) => (
     <ul className="mt-1 space-y-0.5">
       {people.map((p) => (
-        <li key={p.connId} className="truncate text-sm text-white">
+        <li key={p.connId} className="truncate text-sm text-chalk">
           {p.username}
         </li>
       ))}
@@ -59,24 +59,24 @@ function AudienceButton({ audience }: { audience: Audience }) {
         aria-expanded={open}
         aria-label={`Audience: ${summary}`}
         title="Who's following along"
-        className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-medium text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+        className="flex h-9 shrink-0 items-center gap-1.5 rounded-full px-3 text-sm font-medium text-chalk/80 transition-colors hover:bg-chalk/10 hover:text-chalk"
       >
         <Users className="h-4 w-4" />
         <span className="tabular-nums">{following.length}</span>
         <span className="hidden sm:inline">following</span>
-        {away.length > 0 && <span className="hidden text-white/50 sm:inline">· {away.length} stepped out</span>}
+        {away.length > 0 && <span className="hidden text-chalk-faint sm:inline">· {away.length} stepped out</span>}
       </button>
       {open && (
         <div
           role="dialog"
           aria-label="Audience"
-          className="absolute bottom-full left-1/2 mb-3 w-56 -translate-x-1/2 rounded-2xl border border-white/10 bg-slate-panel/95 p-3 shadow-2xl shadow-black/40 backdrop-blur"
+          className="absolute bottom-full left-1/2 mb-3 w-56 -translate-x-1/2 rounded-2xl border border-chalk/10 bg-panel/95 p-3 shadow-2xl shadow-shade backdrop-blur"
         >
-          <p className="text-xs font-semibold uppercase tracking-wider text-white/50">{count(following.length, "person following", "people following")}</p>
-          {following.length ? names(following) : <p className="mt-1 text-sm text-white/60">Nobody right now.</p>}
+          <p className="text-xs font-semibold uppercase tracking-wider text-chalk-faint">{count(following.length, "person following", "people following")}</p>
+          {following.length ? names(following) : <p className="mt-1 text-sm text-chalk-soft">Nobody right now.</p>}
           {away.length > 0 && (
             <>
-              <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-white/50">Stepped out</p>
+              <p className="mt-3 text-xs font-semibold uppercase tracking-wider text-chalk-faint">Stepped out</p>
               {names(away)}
             </>
           )}
@@ -105,23 +105,23 @@ export function PresentBar({
   onNext: () => void;
   onExit: () => void;
 }) {
-  const step = "flex h-9 w-9 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-30 disabled:hover:bg-transparent";
+  const step = "flex h-9 w-9 items-center justify-center rounded-full text-chalk/80 transition-colors hover:bg-chalk/10 hover:text-chalk disabled:opacity-30 disabled:hover:bg-transparent";
   if (state.by) {
     return (
       <div className="fixed inset-x-3 bottom-4 z-30 flex justify-center md:bottom-6" role="region" aria-label="Presentation">
-        <div className="flex max-w-full items-center gap-2 rounded-full border border-white/10 bg-slate-panel/95 p-1 pl-4 text-white shadow-2xl shadow-black/40 backdrop-blur select-none">
-          <Presentation className="h-4 w-4 shrink-0 text-sun" />
+        <div className="flex max-w-full items-center gap-2 rounded-full border border-chalk/10 bg-panel/95 p-1 pl-4 text-chalk shadow-2xl shadow-shade backdrop-blur select-none">
+          <Presentation className="h-4 w-4 shrink-0 text-mark-sun" />
           <span className="min-w-0 truncate text-sm font-medium" role="status">
-            <span className="text-white/60">{state.by} is presenting · </span>
+            <span className="text-chalk-soft">{state.by} is presenting · </span>
             {state.name}
-            <span className="ml-2 tabular-nums text-white/50">
+            <span className="ml-2 tabular-nums text-chalk-faint">
               {state.index + 1} / {state.total}
             </span>
           </span>
           <button
             type="button"
             onClick={onExit}
-            className="ml-1 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-semibold hover:bg-white/20"
+            className="ml-1 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-chalk/10 px-3 text-sm font-semibold hover:bg-chalk/20"
             title="Back to the board; you can follow along again (Esc)"
           >
             <X className="h-4 w-4" /> Leave
@@ -132,13 +132,13 @@ export function PresentBar({
   }
   return (
     <div className="fixed inset-x-3 bottom-4 z-30 flex justify-center md:bottom-6" role="region" aria-label="Presenting">
-      <div className="flex max-w-full items-center gap-1 rounded-full border border-white/10 bg-slate-panel/95 p-1 text-white shadow-2xl shadow-black/40 backdrop-blur select-none">
+      <div className="flex max-w-full items-center gap-1 rounded-full border border-chalk/10 bg-panel/95 p-1 text-chalk shadow-2xl shadow-shade backdrop-blur select-none">
         <button type="button" onClick={onPrev} disabled={state.index <= 0} className={step} aria-label="Previous frame" title="Previous (←)">
           <ChevronLeft className="h-5 w-5" />
         </button>
         <span className="min-w-0 truncate px-2 text-sm font-medium" role="status">
           {state.name}
-          <span className="ml-2 tabular-nums text-white/50">
+          <span className="ml-2 tabular-nums text-chalk-faint">
             {state.index + 1} / {state.total}
           </span>
         </span>
@@ -156,7 +156,7 @@ export function PresentBar({
         <button
           type="button"
           onClick={onExit}
-          className="ml-1 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-white/10 px-3 text-sm font-semibold hover:bg-white/20"
+          className="ml-1 flex h-9 shrink-0 items-center gap-1.5 rounded-full bg-chalk/10 px-3 text-sm font-semibold hover:bg-chalk/20"
           title="Stop presenting (Esc)"
         >
           <X className="h-4 w-4" /> Exit

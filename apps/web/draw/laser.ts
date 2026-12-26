@@ -80,7 +80,7 @@ export class LaserPointer {
    * Trails in world space (`ctx` already transformed, at zoom `scale`): a
    * soft glow under a bright core, both fading with age.
    */
-  draw(ctx: CanvasRenderingContext2D, scale: number) {
+  draw(ctx: CanvasRenderingContext2D, scale: number, core: string) {
     const now = performance.now();
     for (const [key, trail] of this.trails) {
       const live = trail.filter((p) => now - p.t < LASER_FADE_MS);
@@ -95,7 +95,7 @@ export class LaserPointer {
       ctx.lineCap = "butt";
       for (const [width, alpha, rgb] of [
         [10, 0.25, LASER_RGB],
-        [3, 1, "255, 214, 214"],
+        [3, 1, core],
       ] as const) {
         for (let i = 1; i < live.length; i++) {
           const a = live[i - 1]!;

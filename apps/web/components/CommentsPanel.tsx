@@ -60,7 +60,7 @@ function MentionText({ c }: { c: RoomComment }) {
     out.push(
       <span
         key={key++}
-        className={mine ? "rounded bg-sun px-1 font-semibold text-ink" : "font-semibold text-sun"}
+        className={mine ? "rounded bg-sun px-1 font-semibold text-ink" : "font-semibold text-mark-sun"}
         data-mention={who.id}
       >
         @{who.username}
@@ -201,13 +201,13 @@ function Composer({
         rows={body.includes("\n") ? 3 : 2}
         maxLength={2000}
         placeholder={placeholder}
-        className="block w-full resize-none rounded-xl border border-white/15 bg-white/5 px-3 py-2 text-sm text-white placeholder:text-white/40 focus:border-sun focus:outline-none"
+        className="block w-full resize-none rounded-xl border border-chalk/15 bg-chalk/5 px-3 py-2 text-sm text-chalk placeholder:text-chalk-faint focus:border-mark-sun focus:outline-none"
       />
       {matches.length > 0 && (
         <ul
           role="listbox"
           aria-label="Mention someone"
-          className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-xl border border-white/10 bg-slate-panel p-1 shadow-2xl shadow-black/50"
+          className="absolute inset-x-0 top-full z-10 mt-1 overflow-hidden rounded-xl border border-chalk/10 bg-panel p-1 shadow-2xl shadow-shade"
         >
           {matches.map((p, i) => (
             <li
@@ -221,16 +221,16 @@ function Composer({
               }}
               onMouseEnter={() => setHi(i)}
               className={`flex cursor-pointer items-center gap-2 rounded-lg px-2 py-1.5 text-sm ${
-                i === hi ? "bg-white/10 text-white" : "text-white/75"
+                i === hi ? "bg-chalk/10 text-chalk" : "text-chalk/75"
               }`}
             >
-              <AtSign className="h-3.5 w-3.5 text-sun" /> {p.username}
+              <AtSign className="h-3.5 w-3.5 text-mark-sun" /> {p.username}
             </li>
           ))}
         </ul>
       )}
       {error && (
-        <p role="alert" className="text-xs text-vermilion">
+        <p role="alert" className="text-xs text-mark-vermilion">
           {error}
         </p>
       )}
@@ -240,7 +240,7 @@ function Composer({
             <button
               type="button"
               onClick={onCancel}
-              className="rounded-lg px-2.5 py-1 text-xs font-semibold text-white/70 hover:bg-white/10 hover:text-white"
+              className="rounded-lg px-2.5 py-1 text-xs font-semibold text-chalk/70 hover:bg-chalk/10 hover:text-chalk"
             >
               Cancel
             </button>
@@ -249,7 +249,7 @@ function Composer({
             type="button"
             onClick={post}
             disabled={!body.trim() || busy}
-            className="flex items-center gap-1.5 rounded-lg bg-sun px-3 py-1 text-xs font-semibold text-ink transition-colors hover:bg-white disabled:opacity-40"
+            className="flex items-center gap-1.5 rounded-lg bg-sun px-3 py-1 text-xs font-semibold text-ink transition-colors hover:bg-sun-light disabled:opacity-40"
           >
             {busy && <Spinner className="h-3 w-3" />} Post
           </button>
@@ -276,19 +276,19 @@ function CommentRow({
   return (
     <li className="group" data-pending={waiting || undefined}>
       <p className="flex items-baseline gap-2 text-xs">
-        <span className="font-semibold text-white">{c.author.username}</span>
+        <span className="font-semibold text-chalk">{c.author.username}</span>
         {waiting ? (
-          <span className="text-sun" title="It's saved here and goes to the room as soon as it can">
+          <span className="text-mark-sun" title="It's saved here and goes to the room as soon as it can">
             {offline ? "Waiting for the connection" : "Sending…"}
           </span>
         ) : (
-          <span className="text-white/45">{ago(c.createdAt)}</span>
+          <span className="text-chalk-faint">{ago(c.createdAt)}</span>
         )}
         {canDelete && !confirm && !waiting && (
           <button
             type="button"
             onClick={() => setConfirm(true)}
-            className="ml-auto rounded p-0.5 text-white/40 opacity-0 transition-opacity hover:text-vermilion focus:opacity-100 group-hover:opacity-100"
+            className="ml-auto rounded p-0.5 text-chalk-faint opacity-0 transition-opacity hover:text-mark-vermilion focus:opacity-100 group-hover:opacity-100"
             aria-label={`Delete ${c.author.username}'s comment`}
             title={c.parentId ? "Delete" : "Delete the thread"}
           >
@@ -296,12 +296,12 @@ function CommentRow({
           </button>
         )}
       </p>
-      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-white/85">
+      <p className="mt-0.5 whitespace-pre-wrap break-words text-sm text-chalk/85">
         <MentionText c={c} />
       </p>
       {confirm && (
         <p className="mt-1 flex items-center gap-2 text-xs">
-          <span className="text-white/60">{c.parentId ? "Delete this reply?" : "Delete the thread and its replies?"}</span>
+          <span className="text-chalk-soft">{c.parentId ? "Delete this reply?" : "Delete the thread and its replies?"}</span>
           <button
             type="button"
             onClick={() => onDelete().catch((e) => setError(e instanceof Error ? e.message : "Couldn't delete it"))}
@@ -309,12 +309,12 @@ function CommentRow({
           >
             Delete
           </button>
-          <button type="button" onClick={() => setConfirm(false)} className="rounded-md px-2 py-0.5 text-white/70 hover:bg-white/10">
+          <button type="button" onClick={() => setConfirm(false)} className="rounded-md px-2 py-0.5 text-chalk/70 hover:bg-chalk/10">
             Keep
           </button>
         </p>
       )}
-      {error && <p className="text-xs text-vermilion">{error}</p>}
+      {error && <p className="text-xs text-mark-vermilion">{error}</p>}
     </li>
   );
 }
@@ -360,7 +360,7 @@ function ThreadCard({
       ref={ref}
       aria-label={`Comment on ${where}`}
       className={`rounded-xl border p-3 transition-colors ${
-        active ? "border-sun bg-white/[0.06]" : "border-white/10"
+        active ? "border-mark-sun bg-chalk/[0.06]" : "border-chalk/10"
       } ${root.resolved ? "opacity-60" : ""}`}
     >
       <div className="mb-2 flex items-center gap-2">
@@ -368,7 +368,7 @@ function ThreadCard({
           type="button"
           onClick={onFocus}
           disabled={gone}
-          className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-white/60 hover:text-white disabled:hover:text-white/60"
+          className="min-w-0 flex-1 truncate text-left text-xs font-semibold text-chalk-soft hover:text-chalk disabled:hover:text-chalk-soft"
           title={gone ? "The shape was deleted. Undo brings it back." : "Show it on the canvas"}
         >
           {gone ? "Deleted shape" : where}
@@ -383,7 +383,7 @@ function ThreadCard({
           onClick={resolve}
           disabled={busy}
           className={`flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${
-            root.resolved ? "text-white/70 hover:bg-white/10" : "text-mint hover:bg-mint/15"
+            root.resolved ? "text-chalk/70 hover:bg-chalk/10" : "text-mark-mint hover:bg-mint/15"
           }`}
           title={root.resolved ? "Open the thread again" : "Mark as done: the pin goes away"}
         >
@@ -397,7 +397,7 @@ function ThreadCard({
         ))}
       </ul>
       {root.resolved ? (
-        <p className="mt-2 text-xs text-white/50">
+        <p className="mt-2 text-xs text-chalk-faint">
           Resolved{root.resolvedBy ? ` by ${root.resolvedBy}` : ""}
           {root.resolvedAt ? `, ${ago(root.resolvedAt)}` : ""}
         </p>
@@ -479,19 +479,19 @@ export function CommentsPanel({
     <aside
       role="region"
       aria-label="Comments"
-      className={`flex flex-col overflow-hidden rounded-2xl border border-white/10 bg-slate-panel/95 text-white shadow-2xl shadow-black/40 backdrop-blur ${className}`}
+      className={`flex flex-col overflow-hidden rounded-2xl border border-chalk/10 bg-panel/95 text-chalk shadow-2xl shadow-shade backdrop-blur ${className}`}
     >
-      <header className="flex items-center gap-2 border-b border-white/10 px-3 py-2.5">
-        <MessageCircle className="h-4 w-4 text-sun" />
+      <header className="flex items-center gap-2 border-b border-chalk/10 px-3 py-2.5">
+        <MessageCircle className="h-4 w-4 text-mark-sun" />
         <h2 className="text-sm font-semibold">
-          Comments <span className="font-normal text-white/50">{open.length}</span>
+          Comments <span className="font-normal text-chalk-faint">{open.length}</span>
         </h2>
         <button
           type="button"
           onClick={onToggleResolved}
           aria-pressed={showResolved}
           className={`ml-auto rounded-lg px-2 py-1 text-xs font-semibold transition-colors ${
-            showResolved ? "bg-white/15 text-white" : "text-white/60 hover:bg-white/10 hover:text-white"
+            showResolved ? "bg-chalk/15 text-chalk" : "text-chalk-soft hover:bg-chalk/10 hover:text-chalk"
           }`}
           title="Show resolved threads too"
         >
@@ -500,7 +500,7 @@ export function CommentsPanel({
         <button
           type="button"
           onClick={onClose}
-          className="rounded-lg p-1 text-white/60 hover:bg-white/10 hover:text-white"
+          className="rounded-lg p-1 text-chalk-soft hover:bg-chalk/10 hover:text-chalk"
           aria-label="Close comments"
         >
           <X className="h-4 w-4" />
@@ -508,8 +508,8 @@ export function CommentsPanel({
       </header>
       <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3 [scrollbar-width:thin]">
         {draft && (
-          <section aria-label="New comment" className="rounded-xl border border-sun/60 p-3">
-            <p className="mb-2 truncate text-xs font-semibold text-white/60">On {where(draft)}</p>
+          <section aria-label="New comment" className="rounded-xl border border-mark-sun/60 p-3">
+            <p className="mb-2 truncate text-xs font-semibold text-chalk-soft">On {where(draft)}</p>
             <Composer
               key={draft}
               label="New comment"
@@ -521,25 +521,25 @@ export function CommentsPanel({
           </section>
         )}
         {error && (
-          <p role="alert" className="flex items-start gap-2 rounded-xl bg-vermilion/15 px-3 py-2 text-sm text-white">
+          <p role="alert" className="flex items-start gap-2 rounded-xl bg-vermilion/15 px-3 py-2 text-sm text-chalk">
             <span className="flex-1">{error}</span>
             <button
               type="button"
               onClick={onDismissError}
-              className="rounded p-0.5 text-white/60 hover:text-white"
+              className="rounded p-0.5 text-chalk-soft hover:text-chalk"
               aria-label="Dismiss"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           </p>
         )}
-        {hint && !draft && <p className="rounded-xl bg-white/5 px-3 py-2 text-sm text-white/70">{hint}</p>}
+        {hint && !draft && <p className="rounded-xl bg-chalk/5 px-3 py-2 text-sm text-chalk/70">{hint}</p>}
         {!loaded ? (
-          <div className="flex justify-center py-6 text-white/60">
+          <div className="flex justify-center py-6 text-chalk-soft">
             <Spinner />
           </div>
         ) : shown.length === 0 && !draft ? (
-          <p className="px-1 py-4 text-center text-sm text-white/50">
+          <p className="px-1 py-4 text-center text-sm text-chalk-faint">
             {resolved.length && !showResolved
               ? "All resolved."
               : "No comments yet. With the comment tool (C), click a shape."}

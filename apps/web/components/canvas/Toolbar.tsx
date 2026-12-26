@@ -31,14 +31,14 @@ export function ToolButton({
       className={`relative flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2 text-sm font-medium transition-colors ${
         active
           ? "bg-sun text-ink"
-          : "text-white/70 hover:bg-white/10 hover:text-white"
+          : "text-chalk/70 hover:bg-chalk/10 hover:text-chalk"
       }`}
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />
       {badge > 0 && (
         <span
           data-badge
-          className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-vermilion-dark px-1 text-[10px] font-bold leading-none text-white ring-2 ring-slate-panel"
+          className="pointer-events-none absolute -right-0.5 -top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-vermilion-dark px-1 text-[10px] font-bold leading-none text-white ring-2 ring-panel"
         >
           {badge > 9 ? "9+" : badge}
         </span>
@@ -116,7 +116,7 @@ export function ToolGroup({
     <div
       ref={anchor}
       className={`flex h-9 shrink-0 items-center rounded-lg transition-colors ${
-        active ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
+        active ? "bg-sun text-ink" : "text-chalk/70 hover:bg-chalk/10 hover:text-chalk"
       }`}
     >
       <button
@@ -139,7 +139,7 @@ export function ToolGroup({
         aria-haspopup="menu"
         aria-expanded={!!menu}
         // 24px wide: the smallest target WCAG 2.2 allows.
-        className={`flex h-9 w-6 items-center justify-center rounded-r-lg ${active ? "text-ink/70" : "text-white/40"}`}
+        className={`flex h-9 w-6 items-center justify-center rounded-r-lg ${active ? "text-ink/70" : "text-chalk-faint"}`}
       >
         <ChevronDown className="h-3 w-3" strokeWidth={2.5} />
       </button>
@@ -169,12 +169,12 @@ export function ToolGroup({
                     close(true);
                   }}
                   className={`flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-left text-sm font-medium transition-colors focus:outline-none ${
-                    on ? "bg-sun text-ink" : "text-white/80 hover:bg-white/10 hover:text-white focus:bg-white/10"
+                    on ? "bg-sun text-ink" : "text-chalk/80 hover:bg-chalk/10 hover:text-chalk focus:bg-chalk/10"
                   }`}
                 >
                   <ItemIcon className="h-4 w-4" strokeWidth={2.25} />
                   <span className="flex-1">{d.label}</span>
-                  <kbd className={`font-mono text-xs ${on ? "text-ink/60" : "text-white/40"}`}>{d.shortcut}</kbd>
+                  <kbd className={`font-mono text-xs ${on ? "text-ink/60" : "text-chalk-faint"}`}>{d.shortcut}</kbd>
                 </button>
               );
             })}
@@ -201,7 +201,7 @@ export function LockButton({ locked, onToggle }: { locked: boolean; onToggle: ()
       aria-keyshortcuts="Q"
       aria-pressed={locked}
       className={`flex h-9 items-center rounded-lg px-2 transition-colors ${
-        locked ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
+        locked ? "bg-sun text-ink" : "text-chalk/70 hover:bg-chalk/10 hover:text-chalk"
       }`}
     >
       <Icon className="h-4 w-4" strokeWidth={2.25} />

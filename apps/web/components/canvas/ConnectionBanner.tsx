@@ -39,7 +39,7 @@ export function ConnectionBanner({ conn, link, sync }: { conn: RoomConnection; l
   if (link === "reconnecting") {
     const wait = conn.retryAt ? Math.ceil((conn.retryAt - now) / 1000) : 0;
     body = (
-      <div className="flex items-center gap-3 rounded-2xl bg-sun py-2 pl-3 pr-2 text-ink shadow-2xl shadow-black/40">
+      <div className="flex items-center gap-3 rounded-2xl bg-sun py-2 pl-3 pr-2 text-ink shadow-2xl shadow-shade">
         <WifiOff className="h-5 w-5 shrink-0" aria-hidden />
         <div className="min-w-0 text-sm">
           <p className="font-semibold">
@@ -64,14 +64,14 @@ export function ConnectionBanner({ conn, link, sync }: { conn: RoomConnection; l
     );
   } else if (link === "open" && (sync.resyncing || (sync.pending > 0 && sync.stale))) {
     body = (
-      <div className="flex items-center gap-2 rounded-full border border-white/10 bg-slate-panel/95 px-4 py-2 text-sm font-medium text-white/80 shadow-2xl shadow-black/40">
+      <div className="flex items-center gap-2 rounded-full border border-chalk/10 bg-panel/95 px-4 py-2 text-sm font-medium text-chalk/80 shadow-2xl shadow-shade">
         <Spinner className="h-4 w-4" />
         {sync.pending > 0 ? `Saving ${changes(sync.pending)}…` : "Catching up…"}
       </div>
     );
   } else if (recovered) {
     body = (
-      <div className="flex items-center gap-2 rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink shadow-2xl shadow-black/40">
+      <div className="flex items-center gap-2 rounded-full bg-mint px-4 py-2 text-sm font-semibold text-ink shadow-2xl shadow-shade">
         <Check className="h-4 w-4" aria-hidden /> Back online. Everything's saved.
       </div>
     );

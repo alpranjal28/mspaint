@@ -52,11 +52,11 @@ export function JoinRequests({
       {requests.map((r) => (
         <div
           key={r.userId}
-          className="animate-rise rounded-2xl border border-white/10 bg-slate-panel/95 p-3 text-white shadow-2xl shadow-black/40 backdrop-blur"
+          className="animate-rise rounded-2xl border border-chalk/10 bg-panel/95 p-3 text-chalk shadow-2xl shadow-shade backdrop-blur"
         >
           <p className="text-sm">
             <span className="font-semibold">{r.username}</span>
-            <span className="text-white/60">
+            <span className="text-chalk-soft">
               {r.role === "viewer" ? " wants to view this room" : " wants to join this room"}
             </span>
           </p>
@@ -64,21 +64,21 @@ export function JoinRequests({
             <button
               onClick={() => decide(r.userId, "approve")}
               disabled={busy === r.userId}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sun px-3 py-1.5 text-sm font-semibold text-ink transition-colors hover:bg-white disabled:opacity-50"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl bg-sun px-3 py-1.5 text-sm font-semibold text-ink transition-colors hover:bg-sun-light disabled:opacity-50"
             >
               <Check className="h-4 w-4" /> Approve
             </button>
             <button
               onClick={() => decide(r.userId, "deny")}
               disabled={busy === r.userId}
-              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-white/20 px-3 py-1.5 text-sm font-semibold text-white/80 transition-colors hover:bg-white/10 disabled:opacity-50"
+              className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-chalk/20 px-3 py-1.5 text-sm font-semibold text-chalk/80 transition-colors hover:bg-chalk/10 disabled:opacity-50"
             >
               <X className="h-4 w-4" /> Deny
             </button>
           </div>
         </div>
       ))}
-      {error && <p className="text-right text-xs text-vermilion">{error}</p>}
+      {error && <p className="text-right text-xs text-mark-vermilion">{error}</p>}
     </div>
   );
 }

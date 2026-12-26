@@ -42,6 +42,8 @@ import { NoteColorPanel, PALETTE, StylePanel, WIDTHS } from "./canvas/StylePanel
 import { LockButton, ToolButton, ToolGroup } from "./canvas/Toolbar";
 import { ExportChooser } from "./canvas/ExportChooser";
 import { type Audience, PresentBar, type PresentState } from "./canvas/PresentBar";
+import { ThemeChooser } from "./canvas/ThemeChooser";
+import { useTheme } from "../src/lib/theme";
 import { ActionButton, Divider, ZoomControls } from "./canvas/controls";
 import { PresenceList, type Follower, type PresenceUser } from "./canvas/PresenceList";
 import { PANEL, TOOLBAR } from "./canvas/styles";
@@ -323,7 +325,7 @@ export default function Canvas({
   const allowed = (defs: ToolDef[]) => (readOnly ? defs.filter((d) => VIEW_TOOLS.has(d.tool)) : defs);
   const viewOnlyBadge = readOnly && (
     <span
-      className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-white/70"
+      className="flex h-9 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium text-chalk/70"
       title="You can look around, follow people, point with the laser and export. The owner can let you edit."
     >
       <Eye className="h-4 w-4" strokeWidth={2.25} />
@@ -332,6 +334,9 @@ export default function Canvas({
   );
   // Select tool too: it restyles the selection, which may hold shapes.
   const showFill = SHAPE_TOOL_SET.has(selectedTool) || selectedTool === Tools.Interact;
+
+  const { theme } = useTheme();
+  useEffect(() => game?.setTheme(theme), [game, theme]);
 
   useEffect(() => {
     if (game) {
@@ -474,7 +479,7 @@ export default function Canvas({
     );
 
   return (
-    <main className="bg-dots-dark relative h-dvh w-full overflow-hidden">
+    <main className="bg-dots-board relative h-dvh w-full overflow-hidden">
       {/* Pinned to the window, never sized by its own width/height attributes:
           with only a width set, a canvas keeps its first aspect ratio, so
           narrowing the window (fullscreen to split screen) left it short and
@@ -498,7 +503,7 @@ export default function Canvas({
           }}
           // Same height as the tool bar beside it (36px buttons + padding + border).
           className={`${PANEL} h-[46px] px-3 py-0 text-sm font-medium ${
-            leaveArmed ? "text-sun" : "text-white/80 hover:text-white"
+            leaveArmed ? "text-mark-sun" : "text-chalk/80 hover:text-chalk"
           }`}
           aria-label={leaveArmed ? "Leave without saving" : "Back to rooms"}
           title="Back to rooms"
@@ -510,7 +515,7 @@ export default function Canvas({
         {leaveArmed && (
           <p
             role="alert"
-            className="absolute left-0 top-full mt-2 w-max max-w-[16rem] rounded-xl bg-sun px-3 py-2 text-sm font-semibold text-ink shadow-2xl shadow-black/40"
+            className="absolute left-0 top-full mt-2 w-max max-w-[16rem] rounded-xl bg-sun px-3 py-2 text-sm font-semibold text-ink shadow-2xl shadow-shade"
           >
             {changes(sync.pending + room.unsaved)} not saved. Click again to leave anyway.
           </p>
@@ -575,6 +580,8 @@ export default function Canvas({
               {ERASE_TOOLS.map((d) => tool(d))}
             </>
           )}
+          <Divider vertical />
+          <ThemeChooser />
         </div>
       </div>
 
@@ -649,8 +656,8 @@ export default function Canvas({
           <div
             role={uploads.error ? "alert" : "status"}
             aria-label="Images"
-            className={`pointer-events-auto flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium shadow-2xl shadow-black/40 ${
-              uploads.error ? "bg-vermilion-dark text-white" : "border border-white/10 bg-slate-panel/95 text-white/80"
+            className={`pointer-events-auto flex items-center gap-2 rounded-full px-4 py-2 text-sm font-medium shadow-2xl shadow-shade ${
+              uploads.error ? "bg-vermilion-dark text-white" : "border border-chalk/10 bg-panel/95 text-chalk/80"
             }`}
           >
             {uploads.error ? (
@@ -659,7 +666,7 @@ export default function Canvas({
                 <button
                   type="button"
                   onClick={() => setUploads((u) => ({ ...u, error: null }))}
-                  className="-mr-2 rounded-full p-1 hover:bg-white/15"
+                  className="-mr-2 rounded-full p-1 hover:bg-chalk/15"
                   aria-label="Dismiss"
                 >
                   <X className="h-3.5 w-3.5" />
@@ -755,12 +762,14 @@ export default function Canvas({
             />
           )}
           <Divider />
+          {/* Phones have it beside the navigation tools: this bar is full there. */}
+          <ThemeChooser className="hidden sm:flex" />
           <span
-            className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-white/60 md:px-3"
+            className="flex shrink-0 items-center gap-2 px-1.5 text-xs font-medium text-chalk-soft lg:px-3"
             title={link === "open" ? "Live: changes save as you make them" : "Offline: changes wait until you're back"}
           >
             <span className={`h-2 w-2 rounded-full ${link === "open" ? "bg-mint" : "animate-pulse bg-sun"}`} />
-            <span className="hidden md:inline">{link === "open" ? "Live" : "Offline"}</span>
+            <span className="hidden lg:inline">{link === "open" ? "Live" : "Offline"}</span>
           </span>
         </div>
       </div>
@@ -817,10 +826,10 @@ export default function Canvas({
       {roomPresenter && !roomPresenter.watching && !presenting && (
         <div className="fixed left-1/2 top-[4.75rem] z-30 -translate-x-1/2 sm:top-24">
           <div
-            className="flex items-center gap-2 rounded-full border border-white/10 bg-slate-panel/95 py-1 pl-3 pr-1 text-sm font-medium text-white shadow-2xl shadow-black/40 backdrop-blur"
+            className="flex items-center gap-2 rounded-full border border-chalk/10 bg-panel/95 py-1 pl-3 pr-1 text-sm font-medium text-chalk shadow-2xl shadow-shade backdrop-blur"
             role="status"
           >
-            <Presentation className="h-4 w-4 text-sun" />
+            <Presentation className="h-4 w-4 text-mark-sun" />
             {roomPresenter.username} is presenting
             <button type="button" onClick={() => game?.followPresentation(true)} className="rounded-full bg-sun px-3 py-1 text-xs font-semibold text-ink transition-colors hover:bg-sun-light">
               Follow along

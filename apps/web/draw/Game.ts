@@ -1,3 +1,4 @@
+import { currentTheme, type Theme } from "../src/lib/theme";
 import { Tools } from "../components/canvas/tools";
 import { SvgContext, embeddedFonts } from "./svgContext";
 import { canvasToPdf } from "./pdf";
@@ -31,6 +32,7 @@ import {
   GRID_SIZE,
   GUIDE_RGB,
   HIGHLIGHT_ALPHA,
+  HIGHLIGHT_ALPHA_LIGHT,
   LABEL_MIN_SIZE,
   LABEL_SIZE,
   LEGIBLE_TEXT_PX,
@@ -80,10 +82,14 @@ import {
   type RectShape,
 } from "./kinds";
 import {
-  CANVAS_RGB,
+  boardColor,
+  canvasColor,
+  chalkColor,
   CURSOR_COLORS,
   cursorColorIndex,
   highlightWidth,
+  laserCore,
+  noteShadow,
   selectionColor,
   solidFillColor,
   tapeAngle,
@@ -149,6 +155,7 @@ export class Game {
   /** cleanup() ran: stop loading pages for a canvas nobody sees. */
   private disposed = false;
   private erasedWhileLoading = new Set<string>();
+  private theme = currentTheme();
   private lastSyncKey = "";
   private syncTimer?: number;
   /** Set while a pointer move drags or resizes: its moves are batched (flushLive). */
@@ -701,14 +708,14 @@ export class Game {
       return;
     }
     ctx.save();
-    ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
+    ctx.fillStyle = chalkColor(this.theme, 0.03);
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = opts.color ?? "rgba(255, 255, 255, 0.35)";
+    ctx.strokeStyle = opts.color ?? chalkColor(this.theme, 0.35);
     ctx.lineWidth = 1.5 / this.current.scale;
     ctx.strokeRect(x, y, w, h);
     if (payload.id !== this.editor?.labelOf && !(this.lodStep && FRAME_NAME_SIZE * this.current.scale < LEGIBLE_TEXT_PX)) {
       ctx.font = this.textFont(FRAME_NAME_SIZE);
-      ctx.fillStyle = opts.color ?? "rgba(255, 255, 255, 0.65)";
+      ctx.fillStyle = opts.color ?? chalkColor(this.theme, 0.65);
       ctx.textBaseline = "bottom";
       ctx.textAlign = "left";
       let name = frameName(payload);
@@ -933,7 +940,7 @@ export class Game {
     ctx.save();
     if (detail) {
       // Screen pixels (shadows ignore the zoom transform).
-      ctx.shadowColor = "rgba(0, 0, 0, 0.4)";
+      ctx.shadowColor = noteShadow(this.theme);
       ctx.shadowBlur = 14;
       ctx.shadowOffsetY = 5;
     }
@@ -1635,9 +1642,9 @@ export class Game {
       return;
     }
     ctx.save();
-    ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+    ctx.fillStyle = chalkColor(this.theme, 0.04);
     ctx.fillRect(x, y, w, h);
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.25)";
+    ctx.strokeStyle = chalkColor(this.theme, 0.25);
     ctx.lineWidth = 1.5;
     ctx.setLineDash([8, 6]);
     ctx.strokeRect(x, y, w, h);
@@ -1645,7 +1652,7 @@ export class Game {
     const size = Math.min(14, h / 4);
     if (w > 80 && size >= 6) {
       ctx.font = `${size}px ${this.fontFamily}`;
-      ctx.fillStyle = "rgba(255, 255, 255, 0.5)";
+      ctx.fillStyle = chalkColor(this.theme, 0.5);
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const label =
@@ -2980,7 +2987,7 @@ export class Game {
     if (!active || !this.bindHints.length) return;
     const ctx = this.ctx;
     ctx.save();
-    ctx.strokeStyle = selectionColor(0.9);
+    ctx.strokeStyle = selectionColor(this.theme, 0.9);
     ctx.lineWidth = 2 / this.current.scale;
     ctx.setLineDash([]);
     for (const id of this.bindHints) {
@@ -3342,8 +3349,16 @@ export class Game {
           if (shape.points && shape.points.length > 0) {
             this.ctx.save();
             // The halo (fill: false) stays at full strength.
-            if (shape.highlight && opts.fill !== false)
+            if (shape.highlight && opts.fill !== false) {
               this.ctx.globalAlpha *= HIGHLIGHT_ALPHA;
+              // On the light board, a real highlighter: the bright colour
+              // itself, stronger. (White wouldn't show; it stays ink.)
+              const { color } = styleOf(tempShape);
+              if (this.theme === "light" && !opts.color && color.toUpperCase() !== "#FFFFFF") {
+                this.ctx.globalAlpha = HIGHLIGHT_ALPHA_LIGHT;
+                this.ctx.strokeStyle = color;
+              }
+            }
             this.traceFreehand(shape.points);
             this.ctx.stroke();
             this.ctx.restore();
@@ -3431,14 +3446,14 @@ export class Game {
     const { fill, fillColor, strokeWidth } = styleOf(payload);
     if (fill === "none" || !isFillable(payload.shape)) return;
     const ctx = this.ctx;
-    const base = colorOverride ?? fillColor;
+    const base = colorOverride ?? this.drawn(fillColor);
     ctx.save();
     traceShape(this.ctx, payload.shape);
     // Zoomed out until pattern lines are under ~3px apart, they blur into a
     // tint anyway: draw the tint, and skip generating the pattern.
     const blurred = this.lodStep > 0 && Math.max(7, strokeWidth * 3.5) * this.current.scale < 3;
     if (fill === "solid" || blurred) {
-      ctx.fillStyle = solidFillColor(base);
+      ctx.fillStyle = solidFillColor(base, this.theme);
       ctx.fill();
     } else if (fill === "rough" || fill === "scribble") {
       const b = this.getShapeBoundingBox(payload);
@@ -3495,7 +3510,7 @@ export class Game {
     if (payload.shape.type === "text") {
       const b = this.getShapeBoundingBox(payload);
       if (b) {
-        this.ctx.fillStyle = selectionColor(0.22);
+        this.ctx.fillStyle = selectionColor(this.theme, 0.22);
         this.ctx.fillRect(
           b.minX - pad,
           b.minY - pad,
@@ -3504,7 +3519,7 @@ export class Game {
         );
       }
     } else {
-      this.ctx.strokeStyle = selectionColor(0.4);
+      this.ctx.strokeStyle = selectionColor(this.theme, 0.4);
       this.ctx.lineWidth = this.drawnWidth(payload) + 8 / this.current.scale;
       this.drawShape(payload, { fill: false });
     }
@@ -3517,6 +3532,19 @@ export class Game {
   private pendingMoves = new Map<string, Payload>();
 
   // --- Snapping ---
+  /** Which colours the board draws in (the shapes keep theirs, see boardColor). */
+  public setTheme(theme: Theme): void {
+    if (theme === this.theme) return;
+    this.theme = theme;
+    if (this.editor) this.editor.el.style.outlineColor = selectionColor(theme, 0.6);
+    this.render();
+  }
+
+  /** A stored colour as this theme draws it. */
+  private drawn(color: string): string {
+    return boardColor(color, this.theme);
+  }
+
   public setGridSnap(on: boolean): void {
     this.gridSnap = on;
     this.render();
@@ -3699,7 +3727,7 @@ export class Game {
       this.ctx.beginPath();
       this.ctx.rect(f.x, f.y, f.w, f.h);
       // A faint panel, so the slide's edges show.
-      this.ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+      this.ctx.fillStyle = chalkColor(this.theme, 0.04);
       this.ctx.fill();
       this.ctx.clip();
     }
@@ -3719,7 +3747,7 @@ export class Game {
         this.drawSelectionHalo(tempShape);
       }
       this.ctx.lineWidth = this.drawnWidth(tempShape);
-      const color = isMarkedForErasure ? "gray" : style.color;
+      const color = isMarkedForErasure ? "gray" : this.drawn(style.color);
       this.ctx.strokeStyle = color;
       this.ctx.fillStyle = color;
       this.ctx.globalAlpha = isMarkedForErasure ? 0.5 : 1;
@@ -3740,8 +3768,8 @@ export class Game {
           ...this.styleFor(shape),
           timestamp: 0,
         };
-        this.ctx.strokeStyle = this.style.color;
-        this.ctx.fillStyle = this.style.color;
+        this.ctx.strokeStyle = this.drawn(this.style.color);
+        this.ctx.fillStyle = this.drawn(this.style.color);
         this.ctx.lineWidth = this.drawnWidth(preview);
         this.drawShape(preview);
       }
@@ -3749,9 +3777,9 @@ export class Game {
 
     // Drag-to-select box: faint tint with a crisp edge.
     if (marquee) {
-      this.ctx.fillStyle = selectionColor(0.08);
+      this.ctx.fillStyle = selectionColor(this.theme, 0.08);
       this.ctx.fillRect(marquee.x, marquee.y, marquee.width, marquee.height);
-      this.ctx.strokeStyle = selectionColor(0.9);
+      this.ctx.strokeStyle = selectionColor(this.theme, 0.9);
       this.ctx.lineWidth = 1 / this.current.scale;
       this.ctx.strokeRect(marquee.x, marquee.y, marquee.width, marquee.height);
     }
@@ -3759,7 +3787,7 @@ export class Game {
     this.drawGuides();
     this.shapeBoundingBox();
     this.drawPins();
-    this.laser.draw(this.ctx, this.current.scale);
+    this.laser.draw(this.ctx, this.current.scale, laserCore(this.theme));
     this.drawRemoteCursors();
     this.syncTextEditor(); // follow pan and zoom
   }
@@ -3944,7 +3972,7 @@ export class Game {
     const top = l.box.y + (l.box.h - l.lines.length * l.lineHeight) / 2;
     const cx = l.box.x + l.box.w / 2;
     if (onFill) {
-      ctx.strokeStyle = `rgb(${CANVAS_RGB.join(",")})`;
+      ctx.strokeStyle = canvasColor(this.theme);
       ctx.lineWidth = l.fontSize / 4;
       ctx.lineJoin = "round";
       l.lines.forEach((line, i) => ctx.strokeText(line, cx, top + i * l.lineHeight + l.baseline));
@@ -4052,7 +4080,7 @@ export class Game {
   /** Draws an export area onto `ctx` (a canvas, or an SvgContext), at `scale`. */
   private drawExport(ctx: CanvasRenderingContext2D, area: NonNullable<ReturnType<Game["exportArea"]>>, scale: number) {
     const { minX, minY, w, h } = area;
-    ctx.fillStyle = `rgb(${CANVAS_RGB.join(",")})`;
+    ctx.fillStyle = canvasColor(this.theme);
     ctx.fillRect(0, 0, w * scale, h * scale);
     ctx.setTransform(scale, 0, 0, scale, -minX * scale, -minY * scale);
     ctx.lineCap = "round";
@@ -4070,7 +4098,7 @@ export class Game {
     }
     try {
       for (const s of area.shapes) {
-        const color = styleOf(s).color;
+        const color = this.drawn(styleOf(s).color);
         ctx.lineWidth = this.drawnWidth(s);
         ctx.strokeStyle = color;
         ctx.fillStyle = color;
@@ -4182,7 +4210,7 @@ export class Game {
       border: "0",
       // Replaces the app-wide focus ring: a faint frame in the selection color.
       boxShadow: "none",
-      outline: `1px dashed ${selectionColor(0.6)}`,
+      outline: `1px dashed ${selectionColor(this.theme, 0.6)}`,
       outlineOffset: "4px",
       borderRadius: "2px",
       background: "transparent",
@@ -4259,8 +4287,8 @@ export class Game {
       style.top = `${(box.y + (box.h - h) / 2) * scale + this.current.y + rect.top}px`;
       style.font = l.fontAt(l.fontSize * scale);
       style.lineHeight = `${l.lineHeight * scale}px`;
-      style.color = ed.color;
-      style.caretColor = ed.color;
+      style.color = this.drawn(ed.color);
+      style.caretColor = this.drawn(ed.color);
       style.width = `${box.w * scale}px`;
       style.height = `${h * scale}px`;
       return;
@@ -4271,8 +4299,8 @@ export class Game {
     style.top = `${ed.y * scale + this.current.y + rect.top}px`;
     style.font = this.textFont(ed.fontSize * scale); // resets line-height
     style.lineHeight = `${t.lineHeight * scale}px`;
-    style.color = ed.color;
-    style.caretColor = ed.color;
+    style.color = this.drawn(ed.color);
+    style.caretColor = this.drawn(ed.color);
     // Grow with the text; one spare em keeps the caret from clipping.
     style.width = `${(t.width + ed.fontSize) * scale}px`;
     style.height = `${t.height * scale}px`;
@@ -4732,7 +4760,7 @@ export class Game {
     const width = overallBBox.maxX - overallBBox.minX + 2 * margin;
     const height = overallBBox.maxY - overallBBox.minY + 2 * margin;
 
-    this.ctx.strokeStyle = selectionColor(0.9);
+    this.ctx.strokeStyle = selectionColor(this.theme, 0.9);
     this.ctx.lineWidth = 1 / this.current.scale;
     this.ctx.setLineDash([4 / this.current.scale, 2 / this.current.scale]);
     this.ctx.strokeRect(x, y, width, height);
@@ -4748,7 +4776,7 @@ export class Game {
       const handleSize = 10 / this.current.scale;
 
       this.ctx.fillStyle = "white";
-      this.ctx.strokeStyle = selectionColor(0.9);
+      this.ctx.strokeStyle = selectionColor(this.theme, 0.9);
       this.ctx.lineWidth = 1 / this.current.scale;
 
       // Start point handle
@@ -4777,7 +4805,7 @@ export class Game {
       };
 
       this.ctx.fillStyle = "white";
-      this.ctx.strokeStyle = selectionColor(0.9);
+      this.ctx.strokeStyle = selectionColor(this.theme, 0.9);
       this.ctx.lineWidth = 1 / this.current.scale;
 
       for (const key in handles) {

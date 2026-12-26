@@ -51,17 +51,17 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
   }
 
   return (
-    <div className="bg-dots-dark grid h-screen place-items-center px-6 text-white">
+    <div className="bg-dots-board grid h-screen place-items-center px-6 text-chalk">
       {phase === "waiting" ? (
         <div className="max-w-sm text-center" role="status" aria-live="polite">
           <span className="mx-auto mb-6 block h-3 w-3 animate-ping rounded-full bg-sun" />
           <p className="font-display text-5xl">Knock, knock.</p>
-          <p className="mt-3 text-white/60">
+          <p className="mt-3 text-chalk-soft">
             Your request to join is with the room’s owner. You’ll be let in
             automatically as soon as they approve it.
           </p>
           <div className="mt-8 flex justify-center gap-3">
-            <a href="/room" className="btn border-white/30 text-white hover:bg-white/10">
+            <a href="/room" className="btn border-chalk/30 text-chalk hover:bg-chalk/10">
               Back to rooms
             </a>
             <button
@@ -72,7 +72,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
                   window.location.href = "/room";
                 }
               }}
-              className="btn border-white/30 text-white hover:bg-white/10"
+              className="btn border-chalk/30 text-chalk hover:bg-chalk/10"
             >
               Cancel request
             </button>
@@ -81,11 +81,11 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
       ) : phase === "removed" ? (
         <div className="max-w-sm text-center">
           <p className="font-display text-5xl">You’ve been removed.</p>
-          <p className="mt-3 text-white/60">
+          <p className="mt-3 text-chalk-soft">
             The owner removed you from this room, or deleted it.
           </p>
           <div className="mt-8 flex justify-center">
-            <a href="/room" className="btn border-white bg-sun text-ink hover:bg-white">
+            <a href="/room" className="btn border-chalk bg-sun text-ink hover:bg-sun-light">
               Back to rooms
             </a>
           </div>
@@ -93,12 +93,12 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
       ) : phase === "denied" ? (
         <div className="max-w-sm text-center">
           <p className="font-display text-5xl">Not your room (yet).</p>
-          <p className="mt-3 text-white/60">
+          <p className="mt-3 text-chalk-soft">
             You haven’t joined this room. Ask its owner for the share code, then use
             “Join with code” on your rooms page.
           </p>
           <div className="mt-8 flex justify-center">
-            <a href="/room" className="btn border-white bg-sun text-ink hover:bg-white">
+            <a href="/room" className="btn border-chalk bg-sun text-ink hover:bg-sun-light">
               Back to rooms
             </a>
           </div>
@@ -106,16 +106,16 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
       ) : phase === "failed" ? (
         <div className="max-w-sm text-center">
           <p className="font-display text-5xl">Lost the line.</p>
-          <p className="mt-3 text-white/60">
+          <p className="mt-3 text-chalk-soft">
             We couldn’t reach this room’s live session. Check your connection and try again.
           </p>
           <div className="mt-8 flex justify-center gap-3">
-            <a href="/room" className="btn border-white/30 text-white hover:bg-white/10">
+            <a href="/room" className="btn border-chalk/30 text-chalk hover:bg-chalk/10">
               Back to rooms
             </a>
             <button
               onClick={() => setAttempt((a) => a + 1)}
-              className="btn border-white bg-sun text-ink hover:bg-white"
+              className="btn border-chalk bg-sun text-ink hover:bg-sun-light"
             >
               Retry
             </button>
@@ -136,7 +136,7 @@ export default function LoadingCanvas({ roomId }: { roomId: number }) {
             />
           </svg>
           <p className="mt-6 font-display text-5xl italic">{loadingText}</p>
-          <p className="eyebrow mt-3 !text-white/50">Joining room {roomId}</p>
+          <p className="eyebrow mt-3 !text-chalk-faint">Joining room {roomId}</p>
         </div>
       )}
     </div>

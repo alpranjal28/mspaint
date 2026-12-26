@@ -37,6 +37,7 @@ export const FREEHAND_MIN_STEP = 2; // screen px between recorded pencil points
 // A pencil stroke drawn wide and see-through. One stroke() per mark, so where
 // a mark crosses itself it doesn't darken; separate marks do build up.
 export const HIGHLIGHT_ALPHA = 0.35;
+export const HIGHLIGHT_ALPHA_LIGHT = 0.6; // the light board: the same bright inks, on paper
 
 // A fading trail, never stored: sent as batched "laser" messages that the
 // server relays without touching the database.

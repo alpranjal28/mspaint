@@ -127,6 +127,10 @@ read `localStorage` or call the API with raw axios outside of it.
   once (a multi-shape move or resize, delete, duplicate, paste, restyle,
   reorder, an eraser stroke, grouping) runs inside `batch()`, which records
   its actions as one `BatchAction`. Batches nest; only the outermost records.
+- Colours are drawn through `this.drawn(color)` (`boardColor()`), which darkens
+  them on the light theme. Stored shapes, history and messages always hold the
+  original. Board-only colours (frames, placeholders, selection) come from
+  `draw/paint.ts` by theme: no literal `rgba(255, 255, 255, …)`.
 - `update` stores before and after snapshots of the whole shape. Use it for
   anything that changes more than position, such as a resize or a text edit.
   Don't record a history entry for a change that did nothing.

@@ -71,6 +71,22 @@ test("a11y: the canvas chrome has no new WCAG A/AA violations", async ({ page })
   expect((await audit(page)).fresh).toEqual([]);
 });
 
+test("a11y: the light canvas, its panels and menus have no new WCAG A/AA violations", async ({ page }) => {
+  const room = await signedInWithRoom(page);
+  await page.addInitScript(() => localStorage.setItem("mspaint:theme", "light"));
+  await gotoCanvas(page, room.id);
+  await page.keyboard.press("r"); // the style panel
+  expect((await audit(page)).fresh).toEqual([]);
+  await page.locator("button[aria-label='More shapes']:visible").click();
+  expect((await audit(page)).fresh, "tool menu").toEqual([]);
+  await page.keyboard.press("Escape");
+  await page.locator("button[aria-label='Export as']:visible").click();
+  expect((await audit(page)).fresh, "export menu").toEqual([]);
+  await page.keyboard.press("Escape");
+  await page.locator("button[aria-label='Comment']:visible").click();
+  expect((await audit(page)).fresh, "comments").toEqual([]);
+});
+
 test("a11y: every known issue is still present (remove fixed ones from KNOWN_ISSUES)", async ({ page }) => {
   const room = await signedInWithRoom(page);
   const seen = new Set<string>();

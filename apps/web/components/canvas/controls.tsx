@@ -24,7 +24,7 @@ export function ActionButton({
       aria-label={label}
       aria-pressed={pressed}
       className={`flex h-10 shrink-0 items-center gap-2 rounded-xl px-2.5 text-sm md:px-3 font-medium transition-colors ${
-        pressed ? "bg-sun text-ink" : "text-white/70 hover:bg-white/10 hover:text-white"
+        pressed ? "bg-sun text-ink" : "text-chalk/70 hover:bg-chalk/10 hover:text-chalk"
       } ${className}`}
     >
       <Icon className="h-[18px] w-[18px]" strokeWidth={2.25} />
@@ -47,7 +47,7 @@ export function ZoomControls({
   onReset: () => void;
 }) {
   const iconButton =
-    "grid h-10 w-8 place-items-center rounded-xl md:w-9 text-white/70 transition-colors hover:bg-white/10 hover:text-white";
+    "grid h-10 w-8 place-items-center rounded-xl md:w-9 text-chalk/70 transition-colors hover:bg-chalk/10 hover:text-chalk";
   return (
     <div className="flex shrink-0 items-center" role="group" aria-label="Zoom">
       <button type="button" onClick={onZoomOut} title="Zoom out (-)" aria-label="Zoom out" aria-keyshortcuts="-" className={iconButton}>
@@ -59,7 +59,7 @@ export function ZoomControls({
         title="Reset to 100% (Shift+0)"
         aria-label={`Zoom ${percent}%. Reset to 100%`}
         aria-keyshortcuts="Shift+0"
-        className="h-10 min-w-[3rem] rounded-xl px-1 md:min-w-[3.25rem] text-sm font-medium tabular-nums text-white/70 transition-colors hover:bg-white/10 hover:text-white"
+        className="h-10 min-w-[3rem] rounded-xl px-1 md:min-w-[3.25rem] text-sm font-medium tabular-nums text-chalk/70 transition-colors hover:bg-chalk/10 hover:text-chalk"
       >
         {percent}%
       </button>
@@ -74,7 +74,7 @@ export function Divider({ vertical = false }: { vertical?: boolean }) {
   return (
     <div
       className={
-        vertical ? "my-1 h-px w-6 shrink-0 bg-white/15" : "mx-0.5 h-6 w-px shrink-0 bg-white/15 md:mx-1"
+        vertical ? "my-1 h-px w-6 shrink-0 bg-chalk/15" : "mx-0.5 h-6 w-px shrink-0 bg-chalk/15 md:mx-1"
       }
     />
   );

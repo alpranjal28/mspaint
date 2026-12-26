@@ -49,7 +49,7 @@ function FollowersButton({ followers }: { followers: Follower[] }) {
         aria-expanded={open}
         aria-label={`Followers: ${summary}`}
         title={`${summary}: see who`}
-        className="flex h-9 items-center gap-1.5 rounded-full border border-white/10 bg-slate-panel/95 px-2.5 text-sm font-medium text-white/80 shadow-lg shadow-black/30 backdrop-blur transition-colors hover:text-white"
+        className="flex h-9 items-center gap-1.5 rounded-full border border-chalk/10 bg-panel/95 px-2.5 text-sm font-medium text-chalk/80 shadow-lg shadow-shade backdrop-blur transition-colors hover:text-chalk"
       >
         <Eye className="h-4 w-4" />
         <span className="tabular-nums">{followers.length}</span>
@@ -58,14 +58,14 @@ function FollowersButton({ followers }: { followers: Follower[] }) {
         <div
           role="dialog"
           aria-label="Followers"
-          className="absolute right-0 top-full mt-2 w-56 rounded-2xl border border-white/10 bg-slate-panel/95 p-3 shadow-2xl shadow-black/40 backdrop-blur"
+          className="absolute right-0 top-full mt-2 w-56 rounded-2xl border border-chalk/10 bg-panel/95 p-3 shadow-2xl shadow-shade backdrop-blur"
         >
-          <p className="text-xs font-semibold uppercase tracking-wider text-white/50">
+          <p className="text-xs font-semibold uppercase tracking-wider text-chalk-faint">
             {followers.length === 1 ? "1 person following you" : `${followers.length} people following you`}
           </p>
           <ul className="mt-1 space-y-0.5">
             {followers.map((p) => (
-              <li key={p.connId} className="truncate text-sm text-white">
+              <li key={p.connId} className="truncate text-sm text-chalk">
                 {p.username}
               </li>
             ))}
@@ -106,7 +106,7 @@ export function PresenceList({
             aria-label={active ? `Stop following ${u.username}` : `Follow ${u.username}`}
             aria-pressed={active}
             className={`-ml-2 grid h-9 w-9 place-items-center rounded-full border-2 text-sm font-semibold text-ink transition-transform first:ml-0 hover:z-10 hover:-translate-y-0.5 ${
-              active ? "z-10 border-white" : "border-slate-panel"
+              active ? "z-10 border-chalk" : "border-panel"
             }`}
             style={{ backgroundColor: u.color }}
           >
@@ -116,7 +116,7 @@ export function PresenceList({
       })}
       {rest > 0 && (
         <span
-          className="-ml-2 grid h-9 min-w-9 place-items-center rounded-full border-2 border-slate-panel bg-slate-panel px-2 text-xs font-medium text-white/70"
+          className="-ml-2 grid h-9 min-w-9 place-items-center rounded-full border-2 border-panel bg-panel px-2 text-xs font-medium text-chalk/70"
           title={users.slice(MAX_AVATARS).map((u) => u.username).join(", ")}
         >
           +{rest}

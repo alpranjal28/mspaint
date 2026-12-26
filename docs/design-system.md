@@ -2,7 +2,7 @@
 
 draw.app looks like a sketchbook on a desk: warm paper, soft-black ink, hard
 offset shadows, and a few bright paint pots. The drawing canvas is the
-exception: it is a dark surface so colored strokes stand out.
+exception: it has its own dark (default) and light themes.
 
 All of this lives in two files. Change those first and the rest follows:
 
@@ -11,7 +11,7 @@ All of this lives in two files. Change those first and the rest follows:
 
 **Rule:** use only tokens. No raw hex values, `gray-*`, `blue-*` and the like
 in components. The canvas palette is the one exception (see
-[Canvas](#canvas-dark-surface)).
+[Canvas](#canvas-dark-or-light)).
 
 ---
 
@@ -27,8 +27,8 @@ in components. The canvas palette is the one exception (see
 | `ink` | `#1B1A1F` | Text, borders, shadows |
 | `ink-soft` | `#4A4752` | Secondary text |
 | `ink-faint` | `#6E6976` | Hints, empty states, placeholder copy (4.7:1 on paper) |
-| `slate-canvas` | `#17161B` | Drawing canvas background |
-| `slate-panel` | `#222128` | Floating canvas toolbars |
+| `slate-canvas` | `#17161B` | Pictures of the canvas on paper pages (always dark) |
+| `board`, `panel`, `chalk`, `mark-*`, `shade` | by theme | The canvas and what floats on it: see [Canvas](#canvas-dark-or-light) |
 | `vermilion` / `-dark` / `-deep` / `-light` | `#F0532D` / `#B8341A` / `#9A2B15` / `#FDE3DA` | Primary action, emphasis, errors |
 | `cobalt` / `-light` | `#2F5BFF` / `#DCE4FF` | Focus ring, links to info |
 | `sun` / `-light` | `#FFC53D` / `#FFF1CC` | Highlights, active tool, pending/attention |
@@ -73,8 +73,9 @@ Headline pattern: `font-display text-6xl leading-[0.95] tracking-tight`.
 ### Backgrounds
 
 - `bg-dots`: paper with an ink dot grid (22px). The default for full pages.
-- `bg-dots-dark`: a white dot grid (24px) on the dark canvas surfaces
-  (loading and waiting screens).
+- `bg-dots-board`: the canvas dot grid (24px), in its theme. Also for its
+  loading and waiting screens.
+- `bg-dots-dark`: always dark, for pictures of the canvas on paper pages.
 
 ### Motion
 
@@ -171,25 +172,43 @@ such as a pending request count.
 Every async view has all four states. Don't ship a view that only handles
 success.
 
-| State | Paper pages | Canvas (dark) |
+| State | Paper pages | Canvas |
 | --- | --- | --- |
-| Loading | `<PageLoader />` or `<Spinner />` in place | `bg-dots-dark` screen with the spinner and a short line |
+| Loading | `<PageLoader />` or `<Spinner />` in place | `bg-dots-board` screen with the spinner and a short line |
 | Empty | Friendly line in `text-ink-faint`, plus the next action | n/a |
 | Error | `role="alert"` vermilion box or text | Card with a reason and a way back |
 | Waiting / denied / removed | n/a | Full-screen card ([`LoadingCanvas.tsx`](../apps/web/components/LoadingCanvas.tsx)) |
 
 ---
 
-## Canvas (dark surface)
+## Canvas (dark or light)
 
-The canvas route is the only dark UI. Its background is `slate-canvas` and its
-chrome floats on top.
+The canvas and its loading screens have a theme: **Dark** (the default),
+**Light** or **System** (the device's setting, followed live). It's picked from
+the sun/moon button in the action bar (beside the navigation tools on phones)
+and remembered per browser (`mspaint:theme`). Every other page is always paper.
+
+`<html data-board="light">` switches the variables in `globals.css`. A script
+in `<head>` sets it before the first paint; `src/lib/theme.ts` keeps it.
+
+| Token | Dark | Light | Use for |
+| --- | --- | --- | --- |
+| `board` | `#17161B` | paper | The canvas background (`bg-dots-board`) |
+| `panel` | `#222128` | paper-card | Floating toolbars, menus, panels |
+| `chalk` | white | ink | Text, icons, borders, hover tints (`chalk/10`) |
+| `chalk-soft`, `chalk-faint` | 60%, 52% | 72%, 66% | Secondary and faint text (4.5:1 in both) |
+| `mark-sun`, `-mint`, `-vermilion` | the paint pots | darker | Accent text, icons and rings on a panel |
+| `shade` | black 40% | ink 16% | `shadow-shade` under anything floating |
+
+- On the canvas never use `white/…`, `black/…` or `text-sun`: they only work
+  on dark. `bg-sun text-ink` and white on `vermilion-dark` work on both.
+- Check new chrome in both themes; the a11y specs audit both.
 
 - **Toolbars and panels:** reuse the `PANEL` constant in
   [`canvas/styles.ts`](../apps/web/components/canvas/styles.ts) and don't restyle it:
-  `rounded-2xl border border-white/10 bg-slate-panel/95 p-1.5 shadow-2xl shadow-black/40 backdrop-blur`.
+  `rounded-2xl border border-chalk/10 bg-panel/95 p-1.5 shadow-2xl shadow-shade backdrop-blur`.
 - **Tool buttons:**
-  - Idle: `text-white/70`, hover `bg-white/10`.
+  - Idle: `text-chalk/70`, hover `bg-chalk/10`.
   - **Active:** `bg-sun text-ink`.
   - Every tool has a single-letter shortcut, shown in its tooltip and set as
     `aria-keyshortcuts`; active state uses `aria-pressed`.
@@ -214,19 +233,27 @@ chrome floats on top.
 
 ### Drawing palette
 
-These colors are chosen to read on the dark canvas, and they are the only
-hard-coded colors allowed outside the tokens.
+These are the only hard-coded colors allowed outside the tokens. A shape
+stores the first one whatever the theme, so people on either theme share a
+room. The light board draws the second: the same hue, 4.5:1 on paper.
 
-| Name | Value |
-| --- | --- |
-| White (default) | `#FFFFFF` |
-| Red | `#FF6B6B` |
-| Orange | `#FFA94D` |
-| Yellow | `#FFD43B` |
-| Green | `#51CF66` |
-| Blue | `#4DABF7` |
-| Violet | `#B197FC` |
-| Gray | `#868E96` |
+| Name | Stored, and drawn on dark | Drawn on light |
+| --- | --- | --- |
+| White (default; "Black" on light) | `#FFFFFF` | `#1B1A1F` |
+| Red | `#FF6B6B` | `#CC2838` |
+| Orange | `#FFA94D` | `#C2410C` |
+| Yellow | `#FFD43B` | `#8F6400` |
+| Green | `#51CF66` | `#287D3A` |
+| Blue | `#4DABF7` | `#1A6AB8` |
+| Violet | `#B197FC` | `#6741D9` |
+| Gray | `#868E96` | `#5C636A` |
+
+- `boardColor()` in `draw/paint.ts` does this, for any colour (one outside the
+  palette is darkened until it reads). Use it whenever a stored colour is
+  drawn or shown in a swatch, and never store its result.
+- Not changed by the theme: notes (paper with dark ink), pictures, comment
+  pins and cursors. Highlighter keeps its bright colour on light, at 60%.
+- Exports use the theme on show.
 
 Stroke widths: Thin `2`, Medium `4`, Bold `8`. Shapes saved without style
 render as `LEGACY_STYLE` (`#FFFFFF`, `1.5`, no fill).
@@ -275,7 +302,7 @@ Duplicating shapes together with a connector attaches the copy to the copies.
 Bottom right on desktop, bottom centre on phones. Left to right: To front /
 To back, Group / Ungroup (with a selection), Undo, Redo, Grid, zoom (−,
 level, +), Fit, Re-center, Export (and its "Export as" chevron: PNG, SVG or PDF, each with
-a one-line hint), Present (when the room has frames), Live.
+a one-line hint), Present (when the room has frames), Theme (from `sm`; phones have it beside the navigation tools), Live (just the dot below `lg`).
 
 - It must fit a 360px phone without scrolling. Below `md`, spacing tightens
   and Grid, Re-center and Present are left out (Fit and the 100% reset cover
@@ -303,7 +330,7 @@ a one-line hint), Present (when the room has frames), Live.
 - Following stops on Stop, `Esc`, clicking them again, any view change of
   your own (wheel, Hand, pinch, zoom buttons, Fit, Re-center), or when they
   leave.
-- **Who follows you.** Left of the avatars, a slate-panel pill with an Eye
+- **Who follows you.** Left of the avatars, a panel pill with an Eye
   icon and the count, no words (the tooltip and label say "N following
   you"). Clicking it opens a panel below listing them by name, like the
   presenter's audience list. `Esc` or a click elsewhere closes it. It hides
@@ -500,7 +527,7 @@ look, so the style panel hides for the Frame tool.
   follows them. When the presenter stops or leaves, everyone is back on the
   board. Lasers show to everyone, so pointing works for both sides.
 - **Who's following.** The presenter's bar shows, between the arrows and
-  Exit, a Users icon with "N following", and "· N stepped out" in white/50
+  Exit, a Users icon with "N following", and "· N stepped out" in chalk-faint
   when anyone has (the words hide on narrow screens; the count stays).
   Clicking it opens a panel above the bar listing both, by name ("Nobody
   right now." when no one follows). `Esc` or a click elsewhere closes it;

@@ -16,7 +16,24 @@ const config: Pick<Config, "content" | "presets" | "theme"> = {
         // Sketchbook palette: warm paper, soft-black ink, and a few paint pots.
         paper: { DEFAULT: "#F5F0E6", deep: "#ECE4D4", card: "#FFFDF8" },
         ink: { DEFAULT: "#1B1A1F", soft: "#4A4752", faint: "#6E6976" },
-        slate: { canvas: "#17161B", panel: "#222128" },
+        // Fixed, for pictures of the canvas on the paper pages.
+        slate: { canvas: "#17161B" },
+        // The canvas and what floats on it: these follow its theme (the
+        // variables in globals.css). `chalk` is whatever reads on a panel.
+        board: "rgb(var(--board) / <alpha-value>)",
+        panel: "rgb(var(--panel) / <alpha-value>)",
+        chalk: {
+          DEFAULT: "rgb(var(--chalk) / <alpha-value>)",
+          soft: "var(--chalk-soft)",
+          faint: "var(--chalk-faint)",
+        },
+        // The paint pots as text, icons and rings on a panel.
+        mark: {
+          sun: "rgb(var(--mark-sun) / <alpha-value>)",
+          mint: "rgb(var(--mark-mint) / <alpha-value>)",
+          vermilion: "rgb(var(--mark-vermilion) / <alpha-value>)",
+        },
+        shade: "var(--shade)",
         // White text needs `dark` or `deep` (4.5:1); `DEFAULT` is for fills and large type.
         vermilion: { DEFAULT: "#F0532D", dark: "#B8341A", deep: "#9A2B15", light: "#FDE3DA" },
         cobalt: { DEFAULT: "#2F5BFF", light: "#DCE4FF" },

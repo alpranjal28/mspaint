@@ -3,6 +3,32 @@
 @tailwind utilities;
 
 @layer base {
+  /* The canvas's theme: dark, unless <html data-board="light"> (src/lib/theme.ts).
+     The drawing's own colours for each theme are in draw/paint.ts. */
+  :root {
+    --board: 23 22 27;
+    --board-dot: rgb(255 255 255 / 7%);
+    --panel: 34 33 40;
+    --chalk: 255 255 255;
+    --chalk-soft: rgb(255 255 255 / 60%);
+    --chalk-faint: rgb(255 255 255 / 52%);
+    --mark-sun: 255 197 61;
+    --mark-mint: 31 181 143;
+    --mark-vermilion: 240 83 45;
+    --shade: rgb(0 0 0 / 40%);
+  }
+  :root[data-board="light"] {
+    --board: 245 240 230;
+    --board-dot: rgb(27 26 31 / 14%);
+    --panel: 255 253 248;
+    --chalk: 27 26 31;
+    --chalk-soft: rgb(27 26 31 / 72%);
+    --chalk-faint: rgb(27 26 31 / 66%);
+    --mark-sun: 138 90 0;
+    --mark-mint: 15 122 95;
+    --mark-vermilion: 184 52 26;
+    --shade: rgb(27 26 31 / 16%);
+  }
   html {
     @apply bg-paper text-ink antialiased;
   }
@@ -23,6 +49,12 @@
       transparent 1px
     );
     background-size: 22px 22px;
+  }
+  /* The canvas, in its theme */
+  .bg-dots-board {
+    background-color: rgb(var(--board));
+    background-image: radial-gradient(var(--board-dot) 1px, transparent 1px);
+    background-size: 24px 24px;
   }
   .bg-dots-dark {
     background-color: theme("colors.slate.canvas");
