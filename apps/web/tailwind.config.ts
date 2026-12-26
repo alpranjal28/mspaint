@@ -12,6 +12,7 @@ const config: Pick<Config, "content" | "presets" | "theme"> = {
   presets: [sharedConfig],
   theme: {
     extend: {
+      screens: { tall: { raw: "(min-height: 700px)" } },
       colors: {
         // Sketchbook palette: warm paper, soft-black ink, and a few paint pots.
         paper: { DEFAULT: "#F5F0E6", deep: "#ECE4D4", card: "#FFFDF8" },

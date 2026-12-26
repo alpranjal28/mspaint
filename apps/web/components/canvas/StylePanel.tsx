@@ -110,6 +110,10 @@ export function NoteColorPanel({ value, onChange }: { value: string; onChange: (
   );
 }
 
+// Two to a row on phones and short windows, so the whole panel fits between
+// the bars; one to a row where there's height for it.
+const ROWS = "grid w-full shrink-0 grid-cols-2 gap-1 sm:tall:grid-cols-1";
+
 export function StylePanel({
   color,
   strokeWidth,
@@ -149,7 +153,7 @@ export function StylePanel({
     <div className={`${PANEL} flex-col`} role="group" aria-label="Stroke style">
       {showFill && (
         <>
-          <div className="grid grid-cols-1 gap-1 sm:grid-cols-2" role="radiogroup" aria-label="Colour applies to">
+          <div className="grid shrink-0 grid-cols-2 gap-1" role="radiogroup" aria-label="Colour applies to">
             {targets.map((t) => (
               <button
                 key={t.value}
@@ -183,7 +187,7 @@ export function StylePanel({
           <Divider vertical />
         </>
       )}
-      <div className="grid grid-cols-1 gap-1 sm:grid-cols-2">
+      <div className="grid shrink-0 grid-cols-2 gap-1">
         {PALETTE.map((c) => (
           <button
             key={c.value}
@@ -206,49 +210,53 @@ export function StylePanel({
         ))}
       </div>
       <Divider vertical />
-      {WIDTHS.map((w) => (
-        <button
-          key={w.value}
-          type="button"
-          onClick={() => onWidth(w.value)}
-          title={w.name}
-          aria-label={`${w.name} stroke`}
-          aria-pressed={strokeWidth === w.value}
-          className={`grid h-8 w-8 place-items-center rounded-lg sm:w-full ${
-            strokeWidth === w.value ? "bg-sun" : "hover:bg-chalk/10"
-          }`}
-        >
-          <span
-            className="w-5 rounded-full"
-            style={{
-              height: Math.max(2, w.value * 0.75),
-              backgroundColor: strokeWidth === w.value ? "#1B1A1F" : shown(color),
-            }}
-          />
-        </button>
-      ))}
+      <div className={ROWS}>
+        {WIDTHS.map((w, i) => (
+          <button
+            key={w.value}
+            type="button"
+            onClick={() => onWidth(w.value)}
+            title={w.name}
+            aria-label={`${w.name} stroke`}
+            aria-pressed={strokeWidth === w.value}
+            className={`grid h-8 place-items-center rounded-lg ${i === WIDTHS.length - 1 ? "col-span-2 sm:tall:col-span-1" : ""} ${
+              strokeWidth === w.value ? "bg-sun" : "hover:bg-chalk/10"
+            }`}
+          >
+            <span
+              className="w-5 rounded-full"
+              style={{
+                height: Math.max(2, w.value * 0.75),
+                backgroundColor: strokeWidth === w.value ? "#1B1A1F" : shown(color),
+              }}
+            />
+          </button>
+        ))}
+      </div>
       {showFill && (
         <>
           <Divider vertical />
-          {FILLS.map((f) => (
-            <button
-              key={f.value}
-              type="button"
-              onClick={() => onFill(f.value)}
-              title={f.name}
-              aria-label={f.name}
-              aria-pressed={fill === f.value}
-              className={`grid h-8 w-8 place-items-center rounded-lg sm:w-full ${
-                fill === f.value ? "bg-sun" : "hover:bg-chalk/10"
-              }`}
-            >
-              {fill === f.value ? (
-                <FillSwatch fill={f.value} color="#1B1A1F" />
-              ) : (
-                <FillSwatch fill={f.value} color={shown(color)} fillColor={shown(fillColor)} />
-              )}
-            </button>
-          ))}
+          <div className={ROWS}>
+            {FILLS.map((f) => (
+              <button
+                key={f.value}
+                type="button"
+                onClick={() => onFill(f.value)}
+                title={f.name}
+                aria-label={f.name}
+                aria-pressed={fill === f.value}
+                className={`grid h-8 place-items-center rounded-lg ${
+                  fill === f.value ? "bg-sun" : "hover:bg-chalk/10"
+                }`}
+              >
+                {fill === f.value ? (
+                  <FillSwatch fill={f.value} color="#1B1A1F" />
+                ) : (
+                  <FillSwatch fill={f.value} color={shown(color)} fillColor={shown(fillColor)} />
+                )}
+              </button>
+            ))}
+          </div>
         </>
       )}
     </div>

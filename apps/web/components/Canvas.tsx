@@ -524,8 +524,11 @@ export default function Canvas({
 
       {/* Stroke color & width */}
       {showStyle && (
+        // The space between the top and bottom bars, however short the
+        // browser's own bars leave it: the panel is centred in it and
+        // scrolls if it must.
         <div
-          className={`fixed left-3 top-1/2 z-20 -translate-y-1/2 transition-opacity duration-200 select-none sm:left-6 ${fade}`}
+          className={`pointer-events-none fixed bottom-[4.5rem] left-3 top-[4.25rem] z-20 flex items-center transition-opacity duration-200 select-none sm:bottom-20 sm:left-6 sm:top-20 [&>*]:max-h-full [&>*]:overflow-y-auto [&>*]:[scrollbar-width:none] ${presenting || isInteracting ? "" : "[&>*]:pointer-events-auto"} ${fade}`}
         >
           {selectedTool === Tools.Sticky ? (
             <NoteColorPanel value={noteColor} onChange={changeNoteColor} />

@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 import { connect, createRoom, signup } from "../../lib/api";
-import { drag, gotoCanvas, newCanvas, signInContext } from "../../lib/canvas";
+import { button, drag, gotoCanvas, newCanvas, signInContext } from "../../lib/canvas";
 
 test("the top bar's back button, tools and people never overlap", async ({ page }) => {
   test.setTimeout(90_000);
@@ -58,4 +58,27 @@ test("the quick-action bar fits, even at its widest", async ({ page }) => {
     });
     expect(scrolls, `${width}px: quick actions cut off`).toBe(false);
   }
+});
+
+test("the style panel fits between the bars when a phone browser's own bars leave little height", async ({ page }) => {
+  await newCanvas(page);
+  await page.keyboard.press("r"); // everything in it: line and fill
+  const panel = page.getByRole("group", { name: "Stroke style" });
+  const sizes = [[360, 520], [360, 560], [390, 664], [412, 780], [740, 340], [1200, 600], [1200, 760]] as const;
+  for (const [width, height] of sizes) {
+    await page.setViewportSize({ width, height });
+    const at = `${width}x${height}`;
+    const box = (await panel.boundingBox())!;
+    const top = (await button(page, "Rectangle").boundingBox())!;
+    const bottom = (await button(page, "Undo").boundingBox())!;
+    expect(box.y, `${at}: under the top bar`).toBeGreaterThanOrEqual(top.y + top.height);
+    expect(box.y + box.height, `${at}: under the bottom bar`).toBeLessThanOrEqual(bottom.y);
+    const scrolls = await panel.evaluate((el) => el.scrollHeight > el.clientHeight + 1);
+    // On its side a phone is too short for it: there it scrolls.
+    if (height > 400) expect(scrolls, `${at}: cut off`).toBe(false);
+  }
+
+  await page.setViewportSize({ width: 740, height: 340 });
+  await button(page, "Rough fill").click(); // scrolled to, and usable
+  await expect(button(page, "Rough fill")).toHaveAttribute("aria-pressed", "true");
 });

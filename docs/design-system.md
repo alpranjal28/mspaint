@@ -228,6 +228,10 @@ in `<head>` sets it before the first paint; `src/lib/theme.ts` keeps it.
   right (beside the tools from xl, below them before). The tools never run
   under either; tool labels show only from 1680px, where the labelled bar
   fits. `e2e/tests/canvas/layout.spec.ts` checks this across widths.
+- **Style panel (left):** kept between the top and bottom bars, since a phone
+  browser's own bars can leave about 520px. Everything is two to a row on
+  phones and in windows under 700px high (`tall:`), and it scrolls when even
+  that doesn't fit (a phone on its side). `layout.spec.ts` checks the sizes.
 - **Hidden duplicates:** desktop and mobile toolbars are separate trees
   toggled with `sm:hidden` and `hidden sm:flex`.
 
